@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#E9EDF1">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Vistoria">
+<title>Vistoria de Imóvel</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<script>
+  // Aplica o tema antes de pintar para não piscar
+  (function(){ try{ var t = localStorage.getItem('vistoria_theme'); if(t) document.documentElement.setAttribute('data-theme', t); }catch(e){} })();
+</script>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-na" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M6.8 17.2L17.2 6.8"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5h3.2L8.8 6h6.4l1.6 2.5H20V19H4z"/><circle cx="12" cy="13.2" r="3.4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.9 12.5h9.2L17.5 7M10.2 11v5.5M13.8 11v5.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6.5 9.5l5.5 5.5 5.5-5.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7.5l4 4v13h-11.5z"/><path d="M13.5 3.5V8h4.5M9.5 12.5h5M9.5 16h5"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4.5 19.5l1-4.2L16 4.8l3.2 3.2L8.7 18.5z"/><path d="M13.8 7l3.2 3.2"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.8"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A7.8 7.8 0 0 1 9.5 4.5a7.8 7.8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4.5v10.5M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 19.5V9M7.5 13L12 8.5l4.5 4.5M5 4.5h14"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M12 5v13.5M6.5 13l5.5 5.5 5.5-5.5"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 5h14v10.5H10L5 19.5z"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 14.5v-11M8 7.5l4-4 4 4M6.5 11H5v9.5h14V11h-1.5"/></symbol>
+    <symbol id="i-sign" viewBox="0 0 24 24"><path d="M4 19.5h16"/><path d="M5 15c2-4 3.5-8 5-8s-1 8 1 8 2.5-4 4-4-.5 3 1 3 2-1 3-2"/></symbol>
+    <symbol id="i-house" viewBox="0 0 24 24"><path d="M4.5 10.5L12 4.5l7.5 6V19.5h-15z"/><path d="M10 19.5v-5h4v5"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Lista de vistorias ============ -->
+<section class="view" id="viewList">
+  <header class="topbar">
+    <div class="topbar-row wrap">
+      <h1 class="topbar-title">Vistorias</h1>
+      <button class="icon-btn" id="btnListMenu" type="button" aria-label="Mais opções"><svg class="ic"><use href="#i-more"/></svg></button>
+    </div>
+  </header>
+  <main class="wrap list-main">
+    <button class="new-insp" id="btnNewInsp" type="button">
+      <svg class="ic"><use href="#i-plus"/></svg>
+      <span>Nova vistoria</span>
+    </button>
+    <ul class="insp-list" id="inspList"></ul>
+    <div class="empty" id="listEmpty" hidden>
+      <svg class="ic ic-lg"><use href="#i-house"/></svg>
+      <p>Nenhuma vistoria salva neste aparelho.</p>
+      <p class="empty-sub">Toque em <b>Nova vistoria</b> para começar com o checklist padrão.</p>
+    </div>
+    <p class="install-tip" id="installTip" hidden>No iPhone, abra pelo Safari e use <b>Compartilhar → Adicionar à Tela de Início</b>. Instalado assim, o app funciona sem internet e o Safari não apaga suas vistorias.</p>
+  </main>
+</section>
+
+<!-- ============ Vistoria aberta ============ -->
+<section class="view" id="viewInsp" hidden>
+  <header class="topbar">
+    <div class="topbar-row wrap">
+      <button class="icon-btn" id="btnBack" type="button" aria-label="Voltar para a lista"><svg class="ic"><use href="#i-back"/></svg></button>
+      <div class="topbar-text">
+        <h1 class="topbar-title" id="inspTitle">Vistoria</h1>
+        <span class="save-state" id="saveState"></span>
+      </div>
+      <button class="icon-btn" id="btnInspMenu" type="button" aria-label="Mais opções"><svg class="ic"><use href="#i-more"/></svg></button>
+    </div>
+    <div class="wrap progress">
+      <div class="progress-bar" aria-hidden="true">
+        <span class="seg seg-ok" id="barOk"></span><span class="seg seg-bad" id="barBad"></span><span class="seg seg-na" id="barNa"></span>
+      </div>
+      <p class="progress-text" id="progressText"></p>
+    </div>
+    <div class="edit-banner" id="editBanner" hidden>
+      <div class="wrap edit-banner-row">
+        <span>Editando o checklist</span>
+        <button type="button" class="link-btn" id="btnEditDone">Concluir</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap insp-main">
+    <section class="card" id="metaCard">
+      <h2 class="card-title">Dados do imóvel</h2>
+      <div class="field">
+        <label for="metaImovel">Imóvel / unidade</label>
+        <input type="text" id="metaImovel" placeholder="Apto 42, Bloco B — Residencial Aurora" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="metaEndereco">Endereço</label>
+        <input type="text" id="metaEndereco" placeholder="Rua, número, bairro, cidade" autocomplete="street-address">
+      </div>
+      <div class="field">
+        <label for="metaData">Data da vistoria</label>
+        <input type="date" id="metaData">
+      </div>
+      <div class="field">
+        <label for="metaResponsavel">Vistoriador</label>
+        <input type="text" id="metaResponsavel" placeholder="Seu nome" autocomplete="name">
+      </div>
+      <div class="field">
+        <label for="metaConstrutora">Representante da construtora</label>
+        <input type="text" id="metaConstrutora" placeholder="Nome de quem acompanhou a vistoria" autocomplete="off">
+      </div>
+    </section>
+
+    <div id="sections"></div>
+
+    <button class="add-section" id="btnAddSection" type="button" hidden>
+      <svg class="ic"><use href="#i-plus"/></svg> Adicionar ambiente
+    </button>
+
+    <section class="card">
+      <h2 class="card-title">Observações gerais</h2>
+      <div class="field">
+        <textarea id="observacoes" rows="3" placeholder="Prazos combinados, pendências gerais, condições da visita…"></textarea>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">Assinaturas</h2>
+      <div class="sig-grid">
+        <button type="button" class="sig-box" data-sig="vistoriador">
+          <span class="sig-img"></span>
+          <span class="sig-label">Vistoriador</span>
+        </button>
+        <button type="button" class="sig-box" data-sig="construtora">
+          <span class="sig-img"></span>
+          <span class="sig-label">Construtora</span>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <div class="bottombar">
+    <div class="wrap bottombar-row">
+      <button class="btn btn-quiet" id="btnNextPending" type="button"><svg class="ic"><use href="#i-next"/></svg><span>Próximo pendente</span></button>
+      <button class="btn btn-primary" id="btnReport" type="button"><svg class="ic"><use href="#i-file"/></svg><span>Gerar relatório</span></button>
+    </div>
+  </div>
+</section>
+
+<!-- Folha inferior (menus, relatório, assinatura, confirmações) -->
+<div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true" hidden>
+  <div class="sheet-grip" aria-hidden="true"></div>
+  <div class="sheet-body" id="sheetBody"></div>
+</div>
+
+<!-- Visualizador de foto -->
+<div class="viewer" id="viewer" hidden>
+  <img id="viewerImg" alt="">
+  <div class="viewer-bar">
+    <button type="button" class="btn btn-danger-quiet" id="viewerDelete"><svg class="ic"><use href="#i-trash"/></svg><span>Excluir foto</span></button>
+    <button type="button" class="btn btn-primary" id="viewerClose"><span>Fechar</span></button>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
+
+<input type="file" id="photoInput" accept="image/*" capture="environment" hidden>
+<input type="file" id="importInput" accept="application/json,.json" hidden>
+
+<script src="lib/jspdf.umd.min.js" defer></script>
+<script src="lib/html-docx.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>

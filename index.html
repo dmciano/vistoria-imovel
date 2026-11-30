@@ -46,14 +46,49 @@
     <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 5h14v10.5H10L5 19.5z"/></symbol>
     <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 14.5v-11M8 7.5l4-4 4 4M6.5 11H5v9.5h14V11h-1.5"/></symbol>
     <symbol id="i-sign" viewBox="0 0 24 24"><path d="M4 19.5h16"/><path d="M5 15c2-4 3.5-8 5-8s-1 8 1 8 2.5-4 4-4-.5 3 1 3 2-1 3-2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M9.5 5.5L16 12l-6.5 6.5"/></symbol>
+    <symbol id="i-tpl" viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="2"/><path d="M4.5 9.5h15M9.5 9.5v10"/></symbol>
     <symbol id="i-house" viewBox="0 0 24 24"><path d="M4.5 10.5L12 4.5l7.5 6V19.5h-15z"/><path d="M10 19.5v-5h4v5"/></symbol>
   </defs>
 </svg>
 
-<!-- ============ Lista de vistorias ============ -->
-<section class="view" id="viewList">
+<!-- ============ Tela inicial ============ -->
+<section class="view" id="viewHome">
   <header class="topbar">
     <div class="topbar-row wrap">
+      <h1 class="topbar-title">Início</h1>
+      <button class="icon-btn" id="btnHomeTheme" type="button" aria-label="Alternar tema claro e escuro"><svg class="ic" id="homeThemeIc"><use href="#i-moon"/></svg></button>
+    </div>
+  </header>
+  <main class="wrap home-main">
+    <a class="mod" href="#/vistorias">
+      <span class="mod-ic"><svg class="ic"><use href="#i-house"/></svg></span>
+      <span class="mod-text">
+        <span class="mod-name">Vistoria</span>
+        <span class="mod-desc">Checklist por ambiente, fotos, assinaturas e relatório em PDF ou Word.</span>
+        <span class="mod-meta" id="homeInspMeta"></span>
+      </span>
+      <svg class="ic mod-go"><use href="#i-arrow"/></svg>
+    </a>
+    <a class="mod" href="#/camera">
+      <span class="mod-ic"><svg class="ic"><use href="#i-camera"/></svg></span>
+      <span class="mod-text">
+        <span class="mod-name">Câmera</span>
+        <span class="mod-desc">Várias fotos com data, hora e local no carimbo, salvas na galeria de uma vez.</span>
+        <span class="mod-meta" id="homeCamMeta"></span>
+      </span>
+      <svg class="ic mod-go"><use href="#i-arrow"/></svg>
+    </a>
+    <p class="install-tip" id="installTip" hidden>No iPhone, abra pelo Safari e use <b>Compartilhar → Adicionar à Tela de Início</b>. Instalado assim, o app funciona sem internet e o Safari não apaga suas vistorias.</p>
+    <p class="credit">Endereços das fotos: dados © colaboradores do OpenStreetMap.</p>
+  </main>
+</section>
+
+<!-- ============ Lista de vistorias ============ -->
+<section class="view" id="viewList" hidden>
+  <header class="topbar">
+    <div class="topbar-row wrap">
+      <a class="icon-btn" href="#/" aria-label="Voltar ao início"><svg class="ic"><use href="#i-back"/></svg></a>
       <h1 class="topbar-title">Vistorias</h1>
       <button class="icon-btn" id="btnListMenu" type="button" aria-label="Mais opções"><svg class="ic"><use href="#i-more"/></svg></button>
     </div>
@@ -69,8 +104,40 @@
       <p>Nenhuma vistoria salva neste aparelho.</p>
       <p class="empty-sub">Toque em <b>Nova vistoria</b> para começar com o checklist padrão.</p>
     </div>
-    <p class="install-tip" id="installTip" hidden>No iPhone, abra pelo Safari e use <b>Compartilhar → Adicionar à Tela de Início</b>. Instalado assim, o app funciona sem internet e o Safari não apaga suas vistorias.</p>
   </main>
+</section>
+
+<!-- ============ Câmera ============ -->
+<section class="view" id="viewCam" hidden>
+  <header class="topbar">
+    <div class="topbar-row wrap">
+      <a class="icon-btn" href="#/" aria-label="Voltar ao início"><svg class="ic"><use href="#i-back"/></svg></a>
+      <div class="topbar-text">
+        <h1 class="topbar-title">Câmera</h1>
+        <span class="save-state" id="camState"></span>
+      </div>
+      <button class="icon-btn" id="btnCamMenu" type="button" aria-label="Mais opções"><svg class="ic"><use href="#i-more"/></svg></button>
+    </div>
+  </header>
+  <main class="wrap cam-main">
+    <div class="field">
+      <label for="camLabel">Rótulo das próximas fotos (opcional)</label>
+      <input type="text" id="camLabel" placeholder="Ex.: Fachada, Hall de entrada" autocomplete="off" enterkeyhint="done">
+      <p class="hint">Aparece na última linha do carimbo.</p>
+    </div>
+    <div class="shot-grid" id="shotGrid"></div>
+    <div class="empty" id="camEmpty" hidden>
+      <svg class="ic ic-lg"><use href="#i-camera"/></svg>
+      <p>Nenhuma foto nesta sessão.</p>
+      <p class="empty-sub">Toque em <b>Tirar foto</b>. As fotos ficam aqui até você salvá-las na galeria.</p>
+    </div>
+  </main>
+  <div class="bottombar">
+    <div class="wrap bottombar-row">
+      <button class="btn btn-quiet" id="btnGallery" type="button" aria-label="Salvar fotos na galeria"><svg class="ic"><use href="#i-download"/></svg><span>Salvar</span></button>
+      <button class="btn btn-primary" id="btnShoot" type="button"><svg class="ic"><use href="#i-camera"/></svg><span>Tirar foto</span></button>
+    </div>
+  </div>
 </section>
 
 <!-- ============ Vistoria aberta ============ -->
@@ -178,10 +245,12 @@
 <div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
 
 <input type="file" id="photoInput" accept="image/*" capture="environment" hidden>
+<input type="file" id="camInput" accept="image/*" capture="environment" hidden>
 <input type="file" id="importInput" accept="application/json,.json" hidden>
 
 <script src="lib/jspdf.umd.min.js" defer></script>
 <script src="lib/html-docx.js" defer></script>
+<script src="lib/piexif.js" defer></script>
 <script src="app.js" defer></script>
 </body>
 </html>

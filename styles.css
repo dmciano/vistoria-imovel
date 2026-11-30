@@ -80,6 +80,42 @@ input,textarea,select{font:inherit;font-size:16px;color:var(--ink);}
 
 .wrap{max-width:var(--maxw);margin:0 auto;padding:0 16px;}
 
+/* ---------- Tela inicial ---------- */
+a.icon-btn{text-decoration:none;}
+.home-main{padding-top:16px;padding-bottom:calc(32px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px;}
+.mod{
+  display:flex;align-items:center;gap:14px;padding:18px 14px 18px 16px;text-decoration:none;color:inherit;
+  background:var(--surface);border:1px solid var(--line-soft);border-radius:var(--r-card);
+  -webkit-touch-callout:none;transition:transform .14s var(--ease-out), background-color .14s ease;
+}
+.mod:active{transform:scale(.985);background:var(--surface-2);}
+.mod-ic{width:52px;height:52px;border-radius:14px;background:var(--accent-soft);color:var(--accent);display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+.mod-ic .ic{width:26px;height:26px;stroke-width:1.6;}
+.mod-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;}
+.mod-name{font-size:19px;font-weight:700;letter-spacing:-.01em;}
+.mod-desc{font-size:14.5px;color:var(--ink-2);line-height:1.4;}
+.mod-meta{font-size:13px;color:var(--ink-3);margin-top:4px;font-variant-numeric:tabular-nums;}
+.mod-meta.is-alert{color:var(--accent);font-weight:600;}
+.mod-go{color:var(--ink-3);}
+.credit{margin:8px 4px 0;font-size:12px;color:var(--ink-3);}
+.hint{margin:6px 2px 0;font-size:13px;color:var(--ink-3);}
+
+/* ---------- Câmera ---------- */
+.cam-main{padding-top:14px;padding-bottom:calc(96px + env(safe-area-inset-bottom));}
+.shot-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:14px;}
+.shot{position:relative;aspect-ratio:1;border:none;padding:0;border-radius:10px;overflow:hidden;background:var(--surface-2);}
+.shot img{width:100%;height:100%;object-fit:cover;display:block;}
+.shot.is-saved img{opacity:.6;}
+.shot:active{transform:scale(.97);}
+.shot .badge{position:absolute;right:5px;bottom:5px;width:22px;height:22px;border-radius:50%;background:var(--ok);color:#fff;display:flex;align-items:center;justify-content:center;}
+.shot .badge .ic{width:14px;height:14px;stroke-width:3;}
+.bottombar .btn-primary{flex:1.25 1 auto;}
+.tpl-row{display:flex;align-items:center;gap:4px;border-bottom:1px solid var(--line-soft);padding:6px 0;}
+.tpl-row:last-child{border-bottom:none;}
+.tpl-name{flex:1;min-width:0;padding:6px 8px;}
+.tpl-name b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tpl-name small{color:var(--ink-3);font-size:13px;}
+
 /* ---------- Barra superior ---------- */
 .topbar{
   position:sticky;top:0;z-index:20;

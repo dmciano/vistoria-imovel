@@ -21,6 +21,93 @@ function fmtBytes(b){ return b > 1048576 ? (b/1048576).toFixed(1).replace('.',',
 var reduceMotion = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 var finePointer = window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches;
 function haptic(){ if(navigator.vibrate) try{ navigator.vibrate(8); }catch(e){} }
+function fmtDT(iso){ if(!iso) return ''; var d = new Date(iso); return pad(d.getDate())+'/'+pad(d.getMonth()+1)+'/'+d.getFullYear()+' '+pad(d.getHours())+':'+pad(d.getMinutes()); }
+function daysAgo(iso){ return iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86400000) : null; }
+function agoText(iso){
+  var d = daysAgo(iso); if(d == null) return '';
+  return d <= 0 ? 'hoje' : d === 1 ? 'ontem' : 'há ' + d + ' dias';
+}
+// Impressão digital simples (FNV-1a) de um texto
+function hash(s){ var h = 0x811c9dc5; for(var i=0;i<s.length;i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h>>>0).toString(36); }
+
+/* ---------------- Blobs e imagens ---------------- */
+function dataUrlToBlob(d){
+  var p = d.split(','), mime = (p[0].match(/:(.*?);/) || [])[1] || 'image/jpeg', bin = atob(p[1]), n = bin.length, u = new Uint8Array(n);
+  for(var i=0; i<n; i++) u[i] = bin.charCodeAt(i);
+  return new Blob([u], {type:mime});
+}
+function blobToDataUrl(b){
+  return new Promise(function(res, rej){ var r = new FileReader(); r.onload = function(){ res(r.result); }; r.onerror = function(){ rej(r.error); }; r.readAsDataURL(b); });
+}
+function blobToBytes(b){
+  if(b.arrayBuffer) return b.arrayBuffer().then(function(a){ return new Uint8Array(a); });
+  return new Promise(function(res, rej){ var r = new FileReader(); r.onload = function(){ res(new Uint8Array(r.result)); }; r.onerror = function(){ rej(r.error); }; r.readAsArrayBuffer(b); });
+}
+function canvasToBlob(c, q){
+  return new Promise(function(res){
+    if(c.toBlob) c.toBlob(function(b){ res(b || dataUrlToBlob(c.toDataURL('image/jpeg', q))); }, 'image/jpeg', q);
+    else res(dataUrlToBlob(c.toDataURL('image/jpeg', q)));
+  });
+}
+function loadImage(src){
+  return new Promise(function(res, rej){
+    var isBlob = typeof src !== 'string', url = isBlob ? URL.createObjectURL(src) : src, img = new Image();
+    img.onload = function(){ res({img:img, url:url, revoke:function(){ if(isBlob) URL.revokeObjectURL(url); }}); };
+    img.onerror = function(){ if(isBlob) URL.revokeObjectURL(url); rej(new Error('imagem inválida')); };
+    img.src = url;
+  });
+}
+// Miniatura JPEG (lado maior = size)
+function makeThumb(src, size){
+  return loadImage(src).then(function(r){
+    var w = r.img.naturalWidth, h = r.img.naturalHeight, k = Math.min(1, (size||360) / Math.max(w, h));
+    var c = document.createElement('canvas'); c.width = Math.round(w*k); c.height = Math.round(h*k);
+    c.getContext('2d').drawImage(r.img, 0, 0, c.width, c.height); r.revoke();
+    return canvasToBlob(c, 0.7);
+  });
+}
+
+/* ---------------- ZIP (sem compressão: JPEG já é comprimido) ---------------- */
+var CRC_T = (function(){ var t = new Uint32Array(256); for(var n=0;n<256;n++){ var c = n; for(var k=0;k<8;k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u){ var c = 0xFFFFFFFF; for(var i=0;i<u.length;i++) c = CRC_T[(c ^ u[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function u16(n){ return [n & 255, (n >>> 8) & 255]; }
+function u32(n){ return [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]; }
+// files: [{name, data: Uint8Array}] -> Blob
+function makeZip(files){
+  var parts = [], central = [], offset = 0, enc = new TextEncoder(), now = new Date();
+  var dt = ((now.getHours()<<11) | (now.getMinutes()<<5) | (now.getSeconds()>>1)), dd = (((now.getFullYear()-1980)<<9) | ((now.getMonth()+1)<<5) | now.getDate());
+  files.forEach(function(f){
+    var name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+    var head = new Uint8Array([].concat([0x50,0x4b,0x03,0x04], u16(20), u16(0x0800), u16(0), u16(dt), u16(dd), u32(crc), u32(size), u32(size), u16(name.length), u16(0)));
+    parts.push(head, name, f.data);
+    central.push(new Uint8Array([].concat([0x50,0x4b,0x01,0x02], u16(20), u16(20), u16(0x0800), u16(0), u16(dt), u16(dd), u32(crc), u32(size), u32(size), u16(name.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(offset))), name);
+    offset += head.length + name.length + size;
+  });
+  var cdSize = central.reduce(function(s, p){ return s + p.length; }, 0);
+  var end = new Uint8Array([].concat([0x50,0x4b,0x05,0x06], u16(0), u16(0), u16(files.length), u16(files.length), u32(cdSize), u32(offset), u16(0)));
+  return new Blob(parts.concat(central, [end]), {type:'application/zip'});
+}
+// Lê um ZIP (sem compressão ou deflate). Retorna Promise<{nome: Uint8Array}>
+function readZip(bytes){
+  var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), dec = new TextDecoder(), eocd = -1;
+  for(var i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--){ if(dv.getUint32(i, true) === 0x06054b50){ eocd = i; break; } }
+  if(eocd < 0) return Promise.reject(new Error('zip inválido'));
+  var n = dv.getUint16(eocd + 10, true), p = dv.getUint32(eocd + 16, true), jobs = [], out = {};
+  for(var k=0; k<n; k++){
+    if(dv.getUint32(p, true) !== 0x02014b50) return Promise.reject(new Error('zip inválido'));
+    var method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nlen = dv.getUint16(p + 28, true),
+        elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+    var name = dec.decode(bytes.subarray(p + 46, p + 46 + nlen));
+    var start = lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true), raw = bytes.subarray(start, start + csize);
+    if(method === 0) out[name] = raw;
+    else if(method === 8){
+      if(!window.DecompressionStream) return Promise.reject(new Error('Este aparelho não consegue abrir ZIP compactado.'));
+      jobs.push((function(nm, r){ return new Response(new Blob([r]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer().then(function(a){ out[nm] = new Uint8Array(a); }); })(name, raw));
+    }
+    p += 46 + nlen + elen + clen;
+  }
+  return Promise.all(jobs).then(function(){ return out; });
+}
 
 /* ---------------- Banco de dados (IndexedDB) ---------------- */
 var DB_NAME = 'vistoria-imovel', DB_VER = 2, dbp = null;
@@ -61,8 +148,44 @@ var DB = {
   del: function(store, id){ return tx(store, 'readwrite', function(s){ return s.delete(id); }); },
   photosOf: function(inspId){ return tx('photos', 'readonly', function(s){ return s.index('insp').getAll(inspId); }); },
   putMany: function(store, list){ return tx(store, 'readwrite', function(s){ list.forEach(function(v){ s.put(v); }); return null; }); },
-  delMany: function(store, ids){ return tx(store, 'readwrite', function(s){ ids.forEach(function(id){ s.delete(id); }); return null; }); }
+  delMany: function(store, ids){ return tx(store, 'readwrite', function(s){ ids.forEach(function(id){ s.delete(id); }); return null; }); },
+  keys: function(store){ return tx(store, 'readonly', function(s){ return s.getAllKeys(); }); }
 };
+
+/* Fotos antigas eram guardadas como texto (data URL). Converte para arquivo de imagem + miniatura, uma por vez. */
+function migratePhotoBlobs(){
+  return DB.keys('photos').then(function(keys){
+    var i = 0, shown = false;
+    function next(){
+      if(i >= keys.length){ if(shown) hideBoot(); return Promise.resolve(); }
+      var id = keys[i++];
+      return DB.get('photos', id).then(function(p){
+        if(!p || p.blob || !p.data) return;
+        if(!shown){ shown = true; showBoot('Atualizando o formato das fotos…'); }
+        var blob = dataUrlToBlob(p.data);
+        return makeThumb(blob, 360).then(function(t){
+          delete p.data; p.blob = blob; p.thumb = t;
+          return DB.put('photos', p);
+        }).catch(function(){ p.blob = blob; delete p.data; return DB.put('photos', p); });
+      }).then(next);
+    }
+    return next();
+  });
+}
+function showBoot(msg){ var el = $('boot'); if(!el){ el = document.createElement('div'); el.id = 'boot'; el.className = 'boot'; document.body.appendChild(el); } el.innerHTML = '<span class="spinner"></span>' + esc(msg); }
+function hideBoot(){ var el = $('boot'); if(el) el.remove(); }
+
+/* URLs das imagens (miniatura e foto inteira) para a vistoria aberta */
+var urlCache = new Map();
+function photoUrl(p, full){
+  var k = p.id + (full ? ':f' : ':t'), u = urlCache.get(k);
+  if(u) return u;
+  var b = full ? p.blob : (p.thumb || p.blob);
+  if(!b) return '';
+  u = URL.createObjectURL(b); urlCache.set(k, u); return u;
+}
+function forgetUrl(id){ [':f', ':t'].forEach(function(s){ var u = urlCache.get(id+s); if(u){ URL.revokeObjectURL(u); urlCache.delete(id+s); } }); }
+function revokeAllUrls(){ urlCache.forEach(function(u){ URL.revokeObjectURL(u); }); urlCache.clear(); }
 
 /* ---------------- Checklist padrão ---------------- */
 function makeItem(label){ return { id: uid('i_'), label: label, status: null, comment: '', photos: [] }; }
@@ -85,11 +208,27 @@ function newInspection(sections){
   var now = new Date().toISOString();
   return {
     id: uid('v_'), createdAt: now, updatedAt: now,
-    meta: { imovel:'', endereco:'', data: todayISO(), responsavel: (localStorage.getItem('vistoria_last_name')||''), construtora:'' },
+    meta: { imovel:'', bloco:'', endereco:'', comprador:'', contrato:'', chaves:'', data: todayISO(), responsavel: (localStorage.getItem('vistoria_last_name')||''), construtora:'' },
+    meters: emptyMeters(),
     observacoes: '',
     signatures: { vistoriador: null, construtora: null },
     sections: sections || defaultSections()
   };
+}
+var METERS = [ {k:'agua', t:'Água'}, {k:'energia', t:'Energia'}, {k:'gas', t:'Gás'} ];
+function emptyMeters(){ var m = {}; METERS.forEach(function(x){ m[x.k] = {reading:'', photos:[]}; }); return m; }
+// Completa campos que vistorias antigas não tinham
+function normalize(v){
+  v.meta = Object.assign({ imovel:'', bloco:'', endereco:'', comprador:'', contrato:'', chaves:'', data:'', responsavel:'', construtora:'' }, v.meta || {});
+  v.meters = Object.assign(emptyMeters(), v.meters || {});
+  if(!v.signatures) v.signatures = {vistoriador:null, construtora:null};
+  ['vistoriador','construtora'].forEach(function(k){ if(typeof v.signatures[k] === 'string') v.signatures[k] = {img: v.signatures[k], at: null, fp: null}; });
+  return v;
+}
+function isRevist(v){ return (v || cur) && (v || cur).kind === 'revistoria'; }
+// Impressão digital do conteúdo assinável: muda se qualquer item, foto, dado ou observação mudar
+function contentFp(v){
+  return hash(JSON.stringify([v.meta, v.meters, v.observacoes, v.sections.map(function(s){ return [s.title, s.items.map(function(i){ return [i.label, i.status, i.comment, i.photos]; })]; })]));
 }
 
 /* ---------------- Estatísticas ---------------- */
@@ -107,7 +246,12 @@ function secStats(sec){
   sec.items.forEach(function(it){ if(it.status) s.done++; if(it.status==='reprovado') s.bad++; });
   return s;
 }
-function statusText(st){ return st==='aprovado'?'Aprovado':st==='reprovado'?'Reprovado':st==='na'?'Não se aplica':'Pendente'; }
+function statusText(st){
+  if(isRevist()) return st==='aprovado'?'Corrigido':st==='reprovado'?'Não corrigido':st==='na'?'Não se aplica':'Pendente';
+  return st==='aprovado'?'Aprovado':st==='reprovado'?'Reprovado':st==='na'?'Não se aplica':'Pendente';
+}
+function okWord(n){ return isRevist() ? plural(n,'corrigido','corrigidos') : plural(n,'aprovado','aprovados'); }
+function badWord(n){ return isRevist() ? n + ' não corrigido' + (n===1?'':'s') : plural(n,'reprovado','reprovados'); }
 
 /* ---------------- Estado da sessão ---------------- */
 var cur = null;              // vistoria aberta
@@ -122,20 +266,25 @@ function setSaveState(mode){
   el.classList.toggle('is-error', mode==='error');
   el.textContent = mode==='saving' ? 'Salvando…' : mode==='error' ? 'Erro ao salvar — exporte um backup' : 'Salvo neste aparelho';
 }
+var dirty = false;
 function scheduleSave(){
   if(!cur) return;
+  dirty = true;
   setSaveState('saving');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, 300);
+  refreshSigWarnings();
 }
+// Só grava (e muda a data de alteração) se algo mudou
 function saveNow(){
-  clearTimeout(saveTimer);
-  if(!cur) return Promise.resolve();
+  clearTimeout(saveTimer); saveTimer = null;
+  if(!cur || !dirty) return Promise.resolve();
+  dirty = false;
   cur.updatedAt = new Date().toISOString();
-  return DB.put('inspections', cur).then(function(){ setSaveState('saved'); }, function(e){ console.error(e); setSaveState('error'); });
+  return DB.put('inspections', cur).then(function(){ setSaveState('saved'); }, function(e){ console.error(e); dirty = true; setSaveState('error'); });
 }
-window.addEventListener('pagehide', function(){ if(saveTimer) saveNow(); });
-document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='hidden' && saveTimer) saveNow(); });
+window.addEventListener('pagehide', function(){ if(dirty) saveNow(); });
+document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='hidden' && dirty) saveNow(); });
 
 /* ---------------- Tema ---------------- */
 function currentTheme(){ return document.documentElement.getAttribute('data-theme') || 'light'; }
@@ -154,7 +303,7 @@ function openSheet(html, onMount, onClose){
   $('sheetBody').onclick = null;
   $('sheetBody').innerHTML = '<div class="sheet-content">' + html + '</div>';
   sheetOnClose = onClose || null;
-  sh.hidden = false; bd.hidden = false;
+  sh.hidden = false; bd.hidden = false; document.body.classList.add('sheet-open');
   sh.scrollTop = 0;
   requestAnimationFrame(function(){ requestAnimationFrame(function(){ sh.classList.add('is-open'); bd.classList.add('is-open'); }); });
   if(onMount) onMount($('sheetBody').firstChild);
@@ -162,13 +311,13 @@ function openSheet(html, onMount, onClose){
 function closeSheet(){
   var sh = $('sheet'), bd = $('sheetBackdrop');
   if(sh.hidden) return;
-  sh.classList.remove('is-open'); bd.classList.remove('is-open');
+  sh.classList.remove('is-open'); bd.classList.remove('is-open'); document.body.classList.remove('sheet-open');
   var cb = sheetOnClose; sheetOnClose = null;
   setTimeout(function(){ if(!sh.classList.contains('is-open')){ sh.hidden = true; bd.hidden = true; $('sheetBody').innerHTML=''; } }, reduceMotion ? 0 : 320);
   if(cb) cb();
 }
 $('sheetBackdrop').addEventListener('click', closeSheet);
-document.addEventListener('keydown', function(e){ if(e.key==='Escape'){ if(!$('viewer').hidden) closeViewer(); else closeSheet(); } });
+document.addEventListener('keydown', function(e){ if(e.key==='Escape'){ if(!$('editor').hidden) closeEditor(); else if(!$('viewer').hidden) closeViewer(); else closeSheet(); } });
 
 /* ---------------- Toast com desfazer ---------------- */
 var toastTimer = null;
@@ -196,22 +345,38 @@ function showView(name){
   $('viewInsp').hidden = name !== 'insp';
   $('viewCam').hidden = name !== 'cam';
 }
+var TRASH_DAYS = 30;
+function needsBackup(v){ return !v.backupAt || (v.updatedAt || '') > v.backupAt; }
 function renderList(){
-  return DB.all('inspections').then(function(list){
+  return DB.all('inspections').then(function(all){
+    var list = all.filter(function(v){ return !v.deletedAt; }), trash = all.length - list.length;
     list.sort(function(a,b){ return (b.updatedAt||'').localeCompare(a.updatedAt||''); });
     var ul = $('inspList');
     $('listEmpty').hidden = list.length > 0;
+    // Lembrete de backup
+    var pend = list.filter(needsBackup), oldest = null;
+    list.forEach(function(v){ if(v.backupAt && (!oldest || v.backupAt < oldest)) oldest = v.backupAt; });
+    var bn = $('backupNudge');
+    if(pend.length){
+      bn.hidden = false;
+      bn.querySelector('.nudge-text').innerHTML = '<b>' + (pend.length===1 ? '1 vistoria tem alterações sem backup' : pend.length + ' vistorias têm alterações sem backup') + '.</b> As vistorias ficam só neste iPhone.';
+    } else bn.hidden = true;
+    $('trashLink').hidden = !trash;
+    $('trashLink').querySelector('span').textContent = 'Lixeira (' + trash + ')';
     ul.innerHTML = list.map(function(v){
-      var s = statsOf(v), pct = s.total ? s.done/s.total*100 : 0;
+      var s = statsOf(v);
       var sub = [fmtDateBR(v.meta.data), v.meta.endereco].filter(Boolean).join(' · ');
+      var bk = v.backupAt ? 'Backup ' + agoText(v.backupAt) + (needsBackup(v) ? ', com alterações depois' : '') : 'Sem backup';
+      var rv = v.kind === 'revistoria';
       return '<li class="insp-row" data-id="'+esc(v.id)+'">'+
         '<button type="button" class="insp-open" data-act="open">'+
-          '<span class="insp-name">'+esc(v.meta.imovel || 'Vistoria sem nome')+'</span>'+
+          '<span class="insp-name">'+(rv ? '<span class="tag">Re-vistoria</span>' : '')+esc(v.meta.imovel || 'Vistoria sem nome')+'</span>'+
           '<span class="insp-sub">'+esc(sub)+'</span>'+
           '<span class="insp-meter"><span class="progress-bar"><span class="seg seg-ok" style="width:'+(s.ok/(s.total||1)*100)+'%"></span><span class="seg seg-bad" style="width:'+(s.bad/(s.total||1)*100)+'%"></span><span class="seg seg-na" style="width:'+(s.na/(s.total||1)*100)+'%"></span></span>'+
-          '<span>'+s.done+'/'+s.total+(s.bad?', '+plural(s.bad,'reprovado','reprovados'):'')+'</span></span>'+
+          '<span>'+s.done+'/'+s.total+(s.bad?', '+(rv ? s.bad+' não corrigido'+(s.bad>1?'s':'') : plural(s.bad,'reprovado','reprovados')):'')+'</span></span>'+
+          '<span class="insp-bk'+(needsBackup(v)?' is-warn':'')+'">'+esc(bk)+'</span>'+
         '</button>'+
-        '<button type="button" class="insp-del" data-act="del" aria-label="Excluir vistoria">'+icon('trash')+'</button>'+
+        '<button type="button" class="insp-del" data-act="del" aria-label="Mover vistoria para a lixeira">'+icon('trash')+'</button>'+
       '</li>';
     }).join('');
   });
@@ -222,15 +387,73 @@ $('inspList').addEventListener('click', function(e){
   if(b.getAttribute('data-act')==='open') location.hash = '#/v/' + id;
   else deleteInspection(id);
 });
+$('btnNudgeBackup').addEventListener('click', function(){
+  DB.all('inspections').then(function(all){ exportBackup(all.filter(function(v){ return !v.deletedAt; })); });
+});
+$('trashLink').addEventListener('click', openTrash);
+// Excluir = mover para a lixeira (fica 30 dias), com confirmação
 function deleteInspection(id){
-  Promise.all([DB.get('inspections', id), DB.photosOf(id)]).then(function(r){
-    var insp = r[0], photos = r[1]; if(!insp) return;
-    return Promise.all([DB.del('inspections', id), DB.delMany('photos', photos.map(function(p){ return p.id; }))]).then(function(){
-      renderList();
-      toast('Vistoria “' + (insp.meta.imovel || 'sem nome') + '” excluída', function(){
-        Promise.all([DB.put('inspections', insp), DB.putMany('photos', photos)]).then(renderList);
+  DB.get('inspections', id).then(function(insp){
+    if(!insp) return;
+    var name = insp.meta.imovel || 'Vistoria sem nome', s = statsOf(insp);
+    openSheet(
+      '<h3>Mover para a lixeira?</h3>'+
+      '<p class="sheet-sub"><b>'+esc(name)+'</b> ('+s.done+'/'+s.total+' itens). Ela fica '+TRASH_DAYS+' dias na lixeira e pode ser restaurada nesse período.</p>'+
+      '<div class="sheet-actions"><button type="button" class="btn btn-quiet" data-x="no">Cancelar</button><button type="button" class="btn btn-danger" data-x="yes">Mover para a lixeira</button></div>',
+      function(body){
+        body.addEventListener('click', function(e){
+          var x = e.target.closest('[data-x]'); if(!x) return;
+          closeSheet();
+          if(x.getAttribute('data-x') !== 'yes') return;
+          insp.deletedAt = new Date().toISOString();
+          DB.put('inspections', insp).then(function(){
+            renderList();
+            toast('“' + name + '” foi para a lixeira', function(){ delete insp.deletedAt; DB.put('inspections', insp).then(renderList); });
+          });
+        });
       });
-    });
+  });
+}
+function purgeTrash(){
+  return DB.all('inspections').then(function(all){
+    var old = all.filter(function(v){ return v.deletedAt && daysAgo(v.deletedAt) >= TRASH_DAYS; });
+    return Promise.all(old.map(function(v){ return destroyInspection(v.id); }));
+  });
+}
+function destroyInspection(id){
+  return DB.photosOf(id).then(function(ph){ return Promise.all([DB.del('inspections', id), DB.delMany('photos', ph.map(function(p){ return p.id; }))]); });
+}
+function openTrash(){
+  DB.all('inspections').then(function(all){
+    var list = all.filter(function(v){ return v.deletedAt; }).sort(function(a,b){ return b.deletedAt.localeCompare(a.deletedAt); });
+    if(!list.length){ closeSheet(); renderList(); return; }
+    openSheet(
+      '<h3>Lixeira</h3><p class="sheet-sub">Vistorias excluídas ficam aqui por '+TRASH_DAYS+' dias e depois são apagadas.</p>'+
+      '<div>'+list.map(function(v){
+        var left = Math.max(0, TRASH_DAYS - daysAgo(v.deletedAt));
+        return '<div class="tpl-row" data-id="'+esc(v.id)+'"><div class="tpl-name"><b>'+esc(v.meta.imovel || 'Vistoria sem nome')+'</b><small>Excluída '+agoText(v.deletedAt)+' · apagada em '+plural(left,'dia','dias')+'</small></div>'+
+          '<button type="button" class="btn btn-quiet btn-sm" data-a="restore">Restaurar</button>'+
+          '<button type="button" class="icon-btn" data-a="destroy" aria-label="Apagar definitivamente" style="color:var(--bad)">'+icon('trash')+'</button></div>';
+      }).join('')+'</div>'+
+      '<div class="sheet-actions"><button type="button" class="btn btn-quiet" data-a="close">Fechar</button></div>',
+      function(body){
+        body.addEventListener('click', function(e){
+          var b = e.target.closest('[data-a]'); if(!b) return;
+          var a = b.getAttribute('data-a'), row = b.closest('.tpl-row'), id = row && row.getAttribute('data-id');
+          var v = list.filter(function(x){ return x.id === id; })[0];
+          if(a === 'close'){ closeSheet(); return; }
+          if(a === 'restore' && v){ delete v.deletedAt; DB.put('inspections', v).then(function(){ toast('“'+(v.meta.imovel||'Vistoria sem nome')+'” restaurada'); renderList(); openTrash(); }); }
+          if(a === 'destroy' && v){
+            openSheet('<h3>Apagar definitivamente?</h3><p class="sheet-sub"><b>'+esc(v.meta.imovel || 'Vistoria sem nome')+'</b> e todas as fotos dela serão apagadas deste aparelho. Isso não pode ser desfeito.</p>'+
+              '<div class="sheet-actions"><button type="button" class="btn btn-quiet" data-y="no">Cancelar</button><button type="button" class="btn btn-danger" data-y="yes">Apagar</button></div>',
+              function(bd){ bd.addEventListener('click', function(ev){
+                var y = ev.target.closest('[data-y]'); if(!y) return;
+                if(y.getAttribute('data-y') === 'yes') destroyInspection(v.id).then(function(){ renderList(); openTrash(); });
+                else openTrash();
+              }); });
+          }
+        });
+      });
   });
 }
 function createInspection(sections){
@@ -266,7 +489,9 @@ $('btnListMenu').addEventListener('click', function(){
     openSheet(
       '<div class="menu">'+
         '<button class="menu-item" data-m="tpl" type="button">'+icon('tpl')+'<span>Modelos de checklist<small>'+(tpls.length ? plural(tpls.length,'modelo salvo','modelos salvos') : 'Nenhum modelo salvo')+'</small></span></button>'+
-        '<button class="menu-item" data-m="import" type="button">'+icon('upload')+'<span>Importar backup<small>Abrir um arquivo .json exportado por este app</small></span></button>'+
+        '<button class="menu-item" data-m="backupall" type="button">'+icon('download')+'<span>Backup de todas as vistorias<small>Um arquivo .zip com respostas, fotos e assinaturas</small></span></button>'+
+        '<button class="menu-item" data-m="import" type="button">'+icon('upload')+'<span>Importar backup<small>Arquivo .zip (ou .json antigo) exportado por este app</small></span></button>'+
+        '<button class="menu-item" data-m="trash" type="button">'+icon('trash')+'<span>Lixeira<small>Vistorias excluídas nos últimos '+TRASH_DAYS+' dias</small></span></button>'+
         '<button class="menu-item" data-m="theme" type="button">'+icon(dark?'sun':'moon')+'<span>'+(dark?'Usar tema claro':'Usar tema escuro')+'</span></button>'+
       '</div>',
       function(body){
@@ -276,6 +501,12 @@ $('btnListMenu').addEventListener('click', function(){
           if(m==='import'){ closeSheet(); $('importInput').click(); }
           if(m==='theme'){ applyTheme(dark?'light':'dark'); closeSheet(); }
           if(m==='tpl') openTemplateManager();
+          if(m==='trash') openTrash();
+          if(m==='backupall') DB.all('inspections').then(function(all){
+            var l = all.filter(function(v){ return !v.deletedAt; });
+            if(!l.length){ closeSheet(); toast('Nenhuma vistoria para salvar'); return; }
+            exportBackup(l);
+          });
         });
       });
   });
@@ -344,12 +575,11 @@ function saveAsTemplate(){
    ========================================================= */
 function openInspection(id){
   return Promise.all([DB.get('inspections', id), DB.photosOf(id)]).then(function(r){
-    if(!r[0]){ location.hash = '#/vistorias'; return; }
-    cur = r[0];
-    if(!cur.signatures) cur.signatures = {vistoriador:null, construtora:null};
-    if(cur.meta.construtora == null) cur.meta.construtora = '';
+    if(!r[0] || r[0].deletedAt){ location.hash = '#/vistorias'; return; }
+    revokeAllUrls();
+    cur = normalize(r[0]); dirty = false;
     photoCache = new Map(); r[1].forEach(function(p){ photoCache.set(p.id, p); });
-    editMode = false; openNotes = new Set();
+    editMode = false; openNotes = new Set(); openDetails = new Set(); filter = 'all';
     collapsed = new Set();
     cur.sections.forEach(function(sec){ var s = secStats(sec); if(s.total && s.done===s.total) collapsed.add(sec.id); });
     bindMeta();
@@ -359,29 +589,61 @@ function openInspection(id){
     window.scrollTo(0,0);
   });
 }
+var META_MAP = {metaImovel:'imovel', metaBloco:'bloco', metaEndereco:'endereco', metaComprador:'comprador', metaContrato:'contrato', metaChaves:'chaves', metaData:'data', metaResponsavel:'responsavel', metaConstrutora:'construtora'};
 function bindMeta(){
-  var map = {metaImovel:'imovel', metaEndereco:'endereco', metaData:'data', metaResponsavel:'responsavel', metaConstrutora:'construtora'};
-  Object.keys(map).forEach(function(id){ $(id).value = cur.meta[map[id]] || ''; });
+  Object.keys(META_MAP).forEach(function(id){ $(id).value = cur.meta[META_MAP[id]] || ''; });
   $('observacoes').value = cur.observacoes || '';
 }
 (function(){
-  var map = {metaImovel:'imovel', metaEndereco:'endereco', metaData:'data', metaResponsavel:'responsavel', metaConstrutora:'construtora'};
-  Object.keys(map).forEach(function(id){
+  Object.keys(META_MAP).forEach(function(id){
     $(id).addEventListener('input', function(){
       if(!cur) return;
-      cur.meta[map[id]] = this.value;
+      cur.meta[META_MAP[id]] = this.value;
       if(id==='metaImovel') $('inspTitle').textContent = this.value || 'Vistoria sem nome';
       if(id==='metaResponsavel') try{ localStorage.setItem('vistoria_last_name', this.value); }catch(e){}
+      if(id==='metaResponsavel' || id==='metaConstrutora') renderSignatures();
       scheduleSave();
     });
   });
   $('observacoes').addEventListener('input', function(){ if(!cur) return; cur.observacoes = this.value; scheduleSave(); });
 })();
 
+/* ---------- Medidores (água, energia, gás): leitura + foto ---------- */
+function renderMeters(){
+  $('meters').innerHTML = METERS.map(function(m){
+    var d = cur.meters[m.k], photos = d.photos.filter(function(p){ return photoCache.has(p); });
+    var busyN = processing.get('m:' + m.k) || 0;
+    return '<div class="meter" data-mk="'+m.k+'">'+
+      '<label class="meter-name" for="meter-'+m.k+'">'+m.t+'</label>'+
+      '<input type="text" inputmode="decimal" id="meter-'+m.k+'" data-f="reading" placeholder="Leitura" value="'+esc(d.reading)+'" autocomplete="off" enterkeyhint="done">'+
+      '<button type="button" class="icon-btn meter-cam'+(photos.length?' has-content':'')+'" data-act="mphoto" aria-label="Foto do medidor de '+m.t.toLowerCase()+'">'+icon('camera')+'</button>'+
+      ((photos.length || busyN) ? '<div class="photos meter-photos">'+photos.map(function(pid, n){
+        return '<button type="button" class="thumb" data-act="mview" data-p="'+pid+'" aria-label="Ver foto '+(n+1)+' do medidor"><img src="'+photoUrl(photoCache.get(pid))+'" alt=""></button>';
+      }).join('') + busyThumbs(busyN) + '</div>' : '')+
+    '</div>';
+  }).join('');
+}
+$('meters').addEventListener('input', function(e){
+  var t = e.target; if(t.getAttribute('data-f') !== 'reading' || !cur) return;
+  cur.meters[t.closest('.meter').getAttribute('data-mk')].reading = t.value; scheduleSave();
+});
+$('meters').addEventListener('keydown', function(e){ if(e.key === 'Enter') e.target.blur(); });
+$('meters').addEventListener('click', function(e){
+  var b = e.target.closest('[data-act]'); if(!b) return;
+  var k = b.closest('.meter').getAttribute('data-mk');
+  if(b.getAttribute('data-act') === 'mphoto') startPhoto({kind:'meter', key:k});
+  else openViewer({kind:'meter', key:k}, b.getAttribute('data-p'));
+});
+function busyThumbs(n){ var h = ''; for(var i=0;i<n;i++) h += '<span class="thumb is-busy" aria-label="Processando foto"><span class="spinner"></span></span>'; return h; }
+
 function renderInsp(){
   $('inspTitle').textContent = cur.meta.imovel || 'Vistoria sem nome';
   $('editBanner').hidden = !editMode;
   $('btnAddSection').hidden = !editMode;
+  $('filterBar').hidden = editMode;
+  $('revBanner').hidden = !isRevist();
+  if(isRevist()) $('revBanner').querySelector('span').textContent = 'Re-vistoria das pendências de ' + (cur.parentDate ? fmtDateBR(cur.parentDate) : 'uma vistoria anterior');
+  renderMeters();
   renderSections();
   renderSignatures();
   updateProgress();
@@ -392,12 +654,37 @@ function updateProgress(){
   $('barBad').style.width = (s.bad/t*100)+'%';
   $('barNa').style.width = (s.na/t*100)+'%';
   var txt = '<b>'+s.done+' de '+s.total+'</b> vistoriados';
-  if(s.bad) txt += ', ' + plural(s.bad, 'reprovado', 'reprovados');
+  if(s.bad) txt += ', ' + badWord(s.bad);
   if(s.na) txt += ', ' + s.na + ' não se aplica' + (s.na>1?'m':'');
   $('progressText').innerHTML = txt;
+  $('fcPend').textContent = s.pend;
+  $('fcBad').textContent = s.bad;
+  $('fBadLabel').textContent = isRevist() ? 'Não corrigidos' : 'Reprovados';
+}
+
+/* ---------- Filtro: todos / pendentes / reprovados ---------- */
+var filter = 'all';
+$('filterBar').addEventListener('click', function(e){
+  var b = e.target.closest('[data-flt]'); if(!b) return;
+  setFilter(b.getAttribute('data-flt'));
+});
+function setFilter(f){
+  filter = f;
+  document.querySelectorAll('#filterBar [data-flt]').forEach(function(b){ var on = b.getAttribute('data-flt') === f; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); });
+  renderSections();
+  var first = document.querySelector('#sections .sec');
+  if(first && f !== 'all'){ var top = first.getBoundingClientRect().top - headerBottom() - 12; if(top < 0) window.scrollBy(0, top); }
+}
+function matchesFilter(it){
+  if(filter === 'pend') return !it.status;
+  if(filter === 'bad') return it.status === 'reprovado';
+  return true;
 }
 
 /* ---------- Render dos ambientes e itens ---------- */
+var compact = lsGet('vistoria_compact') !== '0';
+var openDetails = new Set();          // itens com detalhes abertos (modo compacto)
+var processing = new Map();           // fotos sendo processadas: chave do alvo -> quantidade
 function findSec(id){ for(var i=0;i<cur.sections.length;i++) if(cur.sections[i].id===id) return {sec:cur.sections[i], si:i}; return null; }
 function findItem(sid, iid){
   var f = findSec(sid); if(!f) return null;
@@ -412,11 +699,15 @@ function dotClass(sec){
   return '';
 }
 function secHeadHTML(sec, si){
-  var s = secStats(sec), isCol = collapsed.has(sec.id) && !editMode;
+  var s = secStats(sec), isCol = collapsed.has(sec.id) && !editMode && filter === 'all';
   if(editMode){
-    return '<div class="sec-head">'+
+    var last = si === cur.sections.length - 1;
+    return '<div class="sec-head is-edit">'+
       '<span class="sec-num">'+(si+1)+'</span>'+
       '<input class="sec-title-input" data-f="sectitle" value="'+esc(sec.title)+'" aria-label="Nome do ambiente" enterkeyhint="done">'+
+      '<span class="sec-break"></span>'+
+      '<button type="button" class="icon-btn mv-btn" data-act="secup" aria-label="Mover ambiente para cima"'+(si===0?' disabled':'')+'>'+icon('up')+'</button>'+
+      '<button type="button" class="icon-btn mv-btn" data-act="secdown" aria-label="Mover ambiente para baixo"'+(last?' disabled':'')+'>'+icon('chevron')+'</button>'+
       '<button type="button" class="icon-btn" data-act="dupsec" aria-label="Duplicar ambiente">'+icon('copy')+'</button>'+
       '<button type="button" class="icon-btn" data-act="delsec" aria-label="Excluir ambiente" style="color:var(--bad)">'+icon('trash')+'</button>'+
     '</div>';
@@ -430,54 +721,88 @@ function secHeadHTML(sec, si){
     '</button>'+
   '</div>';
 }
+function stampLabels(){
+  return isRevist() ? {ok:'Corrigido', bad:'Não corrigido'} : {ok:'Aprovado', bad:'Reprovado'};
+}
+function photosHTML(ids, key, act){
+  var photos = (ids||[]).filter(function(p){ return photoCache.has(p); }), busyN = processing.get(key) || 0;
+  if(!photos.length && !busyN) return '';
+  return '<div class="photos">'+photos.map(function(pid, n){
+    var p = photoCache.get(pid);
+    return '<button type="button" class="thumb'+(p.orig?' is-marked':'')+'" data-act="'+(act||'viewphoto')+'" data-p="'+pid+'" aria-label="Ver foto '+(n+1)+'"><img src="'+photoUrl(p)+'" alt=""></button>';
+  }).join('') + busyThumbs(busyN) + '</div>';
+}
+function prevHTML(it){
+  if(!it.prev) return '';
+  return '<div class="prev"><span class="prev-tag">Antes'+(cur.parentDate ? ' · '+fmtDateBR(cur.parentDate) : '')+'</span>'+
+    '<span class="prev-text">'+(it.prev.comment ? esc(it.prev.comment) : '<i>Sem descrição</i>')+'</span>'+
+    photosHTML(it.prev.photos, 'prev', 'viewprev')+'</div>';
+}
 function itemHTML(sec, si, it, ii){
-  var code = (si+1)+'.'+(ii+1);
-  var st = it.status || 'pendente';
+  var code = (si+1)+'.'+(ii+1), st = it.status || 'pendente', L = stampLabels();
   var photos = (it.photos||[]).filter(function(p){ return photoCache.has(p); });
+  var key = 'i:' + it.id, busyN = processing.get(key) || 0;
   var noteOpen = it.status==='reprovado' || !!it.comment || openNotes.has(it.id);
-  var h = '<div class="item st-'+st+'" id="it-'+it.id+'" data-i="'+it.id+'">';
-  h += '<div class="item-top"><span class="item-num">'+code+'</span>';
+  var h = '<div class="item st-'+st+(compact && !editMode ? ' is-compact' : '')+'" id="it-'+it.id+'" data-i="'+it.id+'">';
   if(editMode){
-    h += '<textarea class="item-label-input" rows="1" data-f="label" aria-label="Descrição do item '+code+'" enterkeyhint="done">'+esc(it.label)+'</textarea>'+
-         '<button type="button" class="item-del" data-act="delitem" aria-label="Excluir item '+code+'">'+icon('trash')+'</button>';
-  } else {
-    h += '<div class="item-label">'+(it.label ? esc(it.label) : '<i style="color:var(--ink-3)">Item sem descrição</i>')+'</div>';
+    h += '<div class="item-top"><button type="button" class="drag" data-act="drag" aria-label="Arrastar para reordenar o item '+code+'">'+icon('grip')+'</button><span class="item-num">'+code+'</span>'+
+         '<textarea class="item-label-input" rows="1" data-f="label" aria-label="Descrição do item '+code+'" enterkeyhint="done">'+esc(it.label)+'</textarea>'+
+         '<button type="button" class="item-del" data-act="delitem" aria-label="Excluir item '+code+'">'+icon('trash')+'</button></div></div>';
+    return h;
   }
-  h += '</div>';
-  if(!editMode){
-    h += '<div class="stamps" role="group" aria-label="Status do item '+code+'">'+
-      '<button type="button" class="stamp stamp-ok'+(it.status==='aprovado'?' is-on':'')+'" data-act="st" data-v="aprovado" aria-pressed="'+(it.status==='aprovado')+'">'+icon('check')+'Aprovado</button>'+
-      '<button type="button" class="stamp stamp-bad'+(it.status==='reprovado'?' is-on':'')+'" data-act="st" data-v="reprovado" aria-pressed="'+(it.status==='reprovado')+'">'+icon('x')+'Reprovado</button>'+
+  var stamps = function(cls){
+    return '<div class="'+cls+'" role="group" aria-label="Status do item '+code+'">'+
+      '<button type="button" class="stamp stamp-ok'+(it.status==='aprovado'?' is-on':'')+'" data-act="st" data-v="aprovado" aria-pressed="'+(it.status==='aprovado')+'" aria-label="'+L.ok+'">'+icon('check')+'<span>'+L.ok+'</span></button>'+
+      '<button type="button" class="stamp stamp-bad'+(it.status==='reprovado'?' is-on':'')+'" data-act="st" data-v="reprovado" aria-pressed="'+(it.status==='reprovado')+'" aria-label="'+L.bad+'">'+icon('x')+'<span>'+L.bad+'</span></button>'+
       '<button type="button" class="stamp stamp-na'+(it.status==='na'?' is-on':'')+'" data-act="st" data-v="na" aria-pressed="'+(it.status==='na')+'" aria-label="Não se aplica">N/A</button>'+
     '</div>';
-    h += '<div class="item-tools">'+
+  };
+  var tools = '<div class="item-tools">'+
       '<button type="button" class="chip'+(it.comment?' has-content':'')+'" data-act="note">'+icon('note')+'Anotação</button>'+
       '<button type="button" class="chip'+(photos.length?' has-content':'')+'" data-act="photo">'+icon('camera')+'Foto'+(photos.length?' ('+photos.length+')':'')+'</button>'+
     '</div>';
-    if(noteOpen){
-      h += '<textarea class="item-note" data-f="note" rows="2" placeholder="'+(it.status==='reprovado'?'Descreva o problema encontrado…':'Anotação sobre este item…')+'">'+esc(it.comment)+'</textarea>';
-    }
-    if(photos.length){
-      h += '<div class="photos">'+photos.map(function(pid, n){
-        return '<button type="button" class="thumb" data-act="viewphoto" data-p="'+pid+'" aria-label="Ver foto '+(n+1)+'"><img src="'+photoCache.get(pid).data+'" alt=""></button>';
-      }).join('')+'</div>';
-    }
+  var note = noteOpen ? '<textarea class="item-note" data-f="note" rows="2" placeholder="'+(it.status==='reprovado'?(isRevist()?'O que ainda falta corrigir…':'Descreva o problema encontrado…'):'Anotação sobre este item…')+'">'+esc(it.comment)+'</textarea>' : '';
+  var label = it.label ? esc(it.label) : '<i style="color:var(--ink-3)">Item sem descrição</i>';
+  if(compact){
+    var open = it.status === 'reprovado' || openDetails.has(it.id) || busyN > 0;
+    var badges = (it.comment ? '<span class="badge-ic" aria-label="Tem anotação">'+icon('note')+'</span>' : '') +
+                 (photos.length ? '<span class="badge-ic" aria-label="'+plural(photos.length,'foto','fotos')+'">'+icon('camera')+photos.length+'</span>' : '');
+    h += '<div class="item-row">'+
+      '<button type="button" class="item-main" data-act="details" aria-expanded="'+open+'">'+
+        '<span class="item-num">'+code+'</span><span class="item-label">'+label+'</span>'+(badges && !open ? '<span class="item-badges">'+badges+'</span>' : '')+
+      '</button>'+ stamps('stamps-mini') +
+    '</div>';
+    if(it.prev) h += prevHTML(it);
+    if(open) h += '<div class="item-details">'+tools+note+photosHTML(it.photos, key)+'</div>';
+  } else {
+    h += '<div class="item-top"><span class="item-num">'+code+'</span><div class="item-label">'+label+'</div></div>';
+    if(it.prev) h += prevHTML(it);
+    h += stamps('stamps') + tools + note + photosHTML(it.photos, key);
   }
   h += '</div>';
   return h;
 }
 function secHTML(sec, si){
-  var isCol = collapsed.has(sec.id) && !editMode;
+  var filtering = filter !== 'all' && !editMode;
+  var items = sec.items.map(function(it, ii){ return {it:it, ii:ii}; }).filter(function(x){ return !filtering || matchesFilter(x.it); });
+  if(filtering && !items.length) return '';
+  var isCol = collapsed.has(sec.id) && !editMode && !filtering;
+  var pend = sec.items.filter(function(it){ return !it.status; }).length;
+  var bulk = (!editMode && pend > 0 && pend < sec.items.length)
+    ? '<button type="button" class="item-add bulk" data-act="bulkok">'+icon('check')+(isRevist() ? 'Marcar os '+pend+' restantes como corrigidos' : (pend === 1 ? 'Aprovar o item restante' : 'Aprovar os '+pend+' restantes'))+'</button>' : '';
   return '<section class="sec'+(isCol?' is-collapsed':'')+'" id="sec-'+sec.id+'" data-s="'+sec.id+'">'+
     secHeadHTML(sec, si)+
     '<div class="sec-body">'+
-      sec.items.map(function(it, ii){ return itemHTML(sec, si, it, ii); }).join('')+
-      '<button type="button" class="item-add" data-act="additem">'+icon('plus')+'Adicionar item</button>'+
+      items.map(function(x){ return itemHTML(sec, si, x.it, x.ii); }).join('')+
+      bulk+
+      (filtering ? '' : '<button type="button" class="item-add" data-act="additem">'+icon('plus')+'Adicionar item</button>')+
     '</div>'+
   '</section>';
 }
 function renderSections(){
-  $('sections').innerHTML = cur.sections.map(secHTML).join('');
+  var html = cur.sections.map(secHTML).join('');
+  if(!html && filter !== 'all') html = '<div class="empty filter-empty"><p>'+(filter === 'pend' ? 'Nenhum item pendente.' : (isRevist() ? 'Nenhum item não corrigido.' : 'Nenhum item reprovado.'))+'</p><button type="button" class="link-btn" data-act="clearfilter">Mostrar todos</button></div>';
+  $('sections').innerHTML = html;
   if(editMode) document.querySelectorAll('.item-label-input').forEach(autosize);
 }
 function refreshItem(sid, iid, opts){
@@ -498,11 +823,21 @@ function refreshSecHead(sid){
   var head = el.querySelector('.sec-head');
   var tmp = document.createElement('div'); tmp.innerHTML = secHeadHTML(f.sec, f.si);
   head.replaceWith(tmp.firstChild);
+  // botão "aprovar restantes" acompanha o número de pendentes
+  var pend = f.sec.items.filter(function(it){ return !it.status; }).length, bulk = el.querySelector('.bulk');
+  if(bulk && (pend === 0 || pend === f.sec.items.length)) bulk.remove();
+  else if(bulk) bulk.lastChild.textContent = isRevist() ? 'Marcar os '+pend+' restantes como corrigidos' : (pend === 1 ? 'Aprovar o item restante' : 'Aprovar os '+pend+' restantes');
+  else if(pend > 0 && pend < f.sec.items.length && !editMode){
+    var t2 = document.createElement('div'); t2.innerHTML = '<button type="button" class="item-add bulk" data-act="bulkok">'+icon('check')+'<span></span></button>';
+    var nb = t2.firstChild; nb.lastChild.textContent = isRevist() ? 'Marcar os '+pend+' restantes como corrigidos' : (pend === 1 ? 'Aprovar o item restante' : 'Aprovar os '+pend+' restantes');
+    var add = el.querySelector('[data-act="additem"]'), body = el.querySelector('.sec-body');
+    if(add) body.insertBefore(nb, add); else body.appendChild(nb);
+  }
 }
 function refreshSection(sid){
   var f = findSec(sid), el = $('sec-'+sid); if(!f || !el) return;
   var tmp = document.createElement('div'); tmp.innerHTML = secHTML(f.sec, f.si);
-  el.replaceWith(tmp.firstChild);
+  if(tmp.firstChild) el.replaceWith(tmp.firstChild); else el.remove();
   if(editMode) document.querySelectorAll('#sec-'+sid+' .item-label-input').forEach(autosize);
 }
 function autosize(ta){ ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; }
@@ -529,7 +864,7 @@ function setStatus(sid, iid, v){
   scheduleSave();
   var after = secStats(f.sec);
   // Ambiente acabou de ficar completo: recolhe e mostra o cabeçalho
-  if(before.done < before.total && after.done === after.total){
+  if(before.done < before.total && after.done === after.total && filter === 'all'){
     setTimeout(function(){
       setCollapsed(sid, true);
       var el = $('sec-'+sid);
@@ -553,13 +888,95 @@ $('sections').addEventListener('click', function(e){
     var node = $('it-'+iid).querySelector('.item-note') ? $('it-'+iid) : refreshItem(sid, iid);
     var ta = node.querySelector('.item-note'); if(ta) ta.focus();
   }
-  else if(act==='photo') startPhoto(sid, iid);
-  else if(act==='viewphoto') openViewer(sid, iid, b.getAttribute('data-p'));
+  else if(act==='photo') startPhoto({kind:'item', sid:sid, iid:iid});
+  else if(act==='viewphoto') openViewer({kind:'item', sid:sid, iid:iid}, b.getAttribute('data-p'));
+  else if(act==='viewprev') openViewer({kind:'prev', sid:sid, iid:iid}, b.getAttribute('data-p'));
+  else if(act==='details'){
+    if(openDetails.has(iid)) openDetails.delete(iid); else openDetails.add(iid);
+    refreshItem(sid, iid);
+  }
+  else if(act==='bulkok') bulkApprove(sid);
+  else if(act==='clearfilter') setFilter('all');
   else if(act==='additem') addItem(sid);
   else if(act==='delitem') deleteItem(sid, iid);
   else if(act==='delsec') deleteSection(sid);
   else if(act==='dupsec') duplicateSection(sid);
+  else if(act==='secup' || act==='secdown') moveSection(sid, act==='secup' ? -1 : 1);
 });
+// Marca como aprovado (ou corrigido) todos os itens ainda pendentes do ambiente
+function bulkApprove(sid){
+  var f = findSec(sid); if(!f) return;
+  var changed = f.sec.items.filter(function(it){ return !it.status; });
+  if(!changed.length) return;
+  changed.forEach(function(it){ it.status = 'aprovado'; });
+  haptic(); scheduleSave(); updateProgress();
+  if(filter === 'all') collapsed.add(sid);
+  refreshSection(sid);
+  var el = $('sec-'+sid); if(el && el.getBoundingClientRect().top < headerBottom()) el.scrollIntoView({block:'start'});
+  toast((isRevist() ? plural(changed.length,'item marcado como corrigido','itens marcados como corrigidos') : plural(changed.length,'item aprovado','itens aprovados')) + ' em “' + f.sec.title + '”', function(){
+    changed.forEach(function(it){ it.status = null; });
+    collapsed.delete(sid); refreshSection(sid); updateProgress(); scheduleSave();
+  });
+}
+function moveSection(sid, dir){
+  var f = findSec(sid); if(!f) return;
+  var j = f.si + dir; if(j < 0 || j >= cur.sections.length) return;
+  cur.sections.splice(f.si, 1); cur.sections.splice(j, 0, f.sec);
+  renderSections(); scheduleSave();
+  var el = $('sec-'+sid); if(el){ el.scrollIntoView({block:'center'}); var btn = el.querySelector(dir < 0 ? '[data-act="secup"]' : '[data-act="secdown"]'); if(btn && !btn.disabled) btn.focus(); }
+}
+
+/* ---------- Arrastar itens (modo de edição) ---------- */
+(function(){
+  var drag = null;
+  $('sections').addEventListener('pointerdown', function(e){
+    var h = e.target.closest('[data-act="drag"]'); if(!h || !editMode) return;
+    e.preventDefault();
+    var itEl = h.closest('.item'), secEl = h.closest('.sec');
+    var r = itEl.getBoundingClientRect();
+    drag = { el:itEl, sid:secEl.getAttribute('data-s'), iid:itEl.getAttribute('data-i'), body:secEl.querySelector('.sec-body'), dy:e.clientY - r.top, y:e.clientY, h:r.height, raf:0 };
+    var ph = document.createElement('div'); ph.className = 'drag-ph'; ph.style.height = r.height + 'px';
+    itEl.parentNode.insertBefore(ph, itEl); drag.ph = ph;
+    itEl.classList.add('is-dragging'); itEl.style.width = r.width + 'px'; itEl.style.left = r.left + 'px'; itEl.style.top = r.top + 'px';
+    try{ h.setPointerCapture(e.pointerId); }catch(err){}
+    haptic();
+    function tick(){
+      if(!drag) return;
+      var edge = 70, vh = window.innerHeight, sp = 0, top = headerBottom();
+      if(drag.y < top + edge) sp = -Math.ceil((top + edge - drag.y) / 6);
+      else if(drag.y > vh - 90 - edge) sp = Math.ceil((drag.y - (vh - 90 - edge)) / 6);
+      if(sp) { window.scrollBy(0, sp); place(); }
+      drag.raf = requestAnimationFrame(tick);
+    }
+    drag.raf = requestAnimationFrame(tick);
+  });
+  function place(){
+    drag.el.style.top = (drag.y - drag.dy) + 'px';
+    var sibs = Array.prototype.filter.call(drag.body.children, function(n){ return n.classList.contains('item') && n !== drag.el; });
+    var before = null;
+    for(var i=0;i<sibs.length;i++){ var r = sibs[i].getBoundingClientRect(); if(drag.y < r.top + r.height/2){ before = sibs[i]; break; } }
+    if(before) drag.body.insertBefore(drag.ph, before);
+    else { var last = sibs[sibs.length-1]; if(last) drag.body.insertBefore(drag.ph, last.nextSibling); }
+  }
+  document.addEventListener('pointermove', function(e){ if(!drag) return; drag.y = e.clientY; place(); });
+  function end(){
+    if(!drag) return;
+    var d = drag; drag = null; cancelAnimationFrame(d.raf);
+    var order = [];
+    Array.prototype.forEach.call(d.body.children, function(n){
+      if(n === d.ph) order.push(d.iid);
+      else if(n.classList.contains('item') && n !== d.el) order.push(n.getAttribute('data-i'));
+    });
+    var f = findSec(d.sid);
+    if(f){
+      var byId = {}; f.sec.items.forEach(function(it){ byId[it.id] = it; });
+      f.sec.items = order.map(function(id){ return byId[id]; }).filter(Boolean);
+      scheduleSave();
+    }
+    refreshSection(d.sid);
+  }
+  document.addEventListener('pointerup', end); document.addEventListener('pointercancel', end);
+})();
 $('sections').addEventListener('input', function(e){
   var t = e.target, f = t.getAttribute('data-f'); if(!f) return;
   var secEl = t.closest('.sec'), sid = secEl.getAttribute('data-s');
@@ -679,6 +1096,7 @@ function flash(node){ node.classList.remove('is-flash'); void node.offsetWidth; 
 /* ---------- Próximo pendente ---------- */
 $('btnNextPending').addEventListener('click', function(){
   if(editMode) setEditMode(false);
+  if(filter === 'bad') setFilter('all');
   var hb = headerBottom() + 8, candidates = [];
   cur.sections.forEach(function(sec){ sec.items.forEach(function(it){ if(!it.status) candidates.push({sec:sec, it:it}); }); });
   if(!candidates.length){ toast('Todos os itens foram vistoriados. Gere o relatório quando quiser.'); return; }
@@ -787,11 +1205,23 @@ function cameraStep(ok, input){
     closeSheet(); input.click();
   });
 }
-function startPhoto(sid, iid){
-  photoTarget = {sid:sid, iid:iid};
+function targetKey(t){ return t.kind === 'meter' ? 'm:' + t.key : 'i:' + t.iid; }
+function refreshTarget(t){
+  if(t.kind === 'meter') renderMeters();
+  else if(t.kind === 'item') refreshItem(t.sid, t.iid);
+}
+function targetPhotos(t){
+  if(t.kind === 'meter') return cur.meters[t.key].photos;
+  var f = findItem(t.sid, t.iid); if(!f) return null;
+  if(t.kind === 'prev') return f.item.prev ? f.item.prev.photos : [];
+  f.item.photos = f.item.photos || []; return f.item.photos;
+}
+function meterName(k){ var m = METERS.filter(function(x){ return x.k === k; })[0]; return m ? m.t : k; }
+function startPhoto(target){
+  photoTarget = target;
   beginCapture($('photoInput'));
 }
-// Espera a posição (até 10 s) e carimba a foto. opts: context (última linha), max, quality, thumb.
+// Espera a posição (até 10 s) e carimba a foto. opts: context (última linha), max, quality.
 function processCapture(file, opts){
   var lp = locPromise || Promise.resolve({error:'indisponível'});
   var timeout = new Promise(function(r){ setTimeout(function(){ r({error:'indisponível'}); }, 10000); });
@@ -799,7 +1229,7 @@ function processCapture(file, opts){
     var now = Date.now();
     // Foto da câmera: lastModified é o momento da captura. Se vier de outro lugar, usa o horário do arquivo.
     var taken = (file.lastModified && file.lastModified <= now + 60000) ? new Date(file.lastModified) : new Date(now);
-    return stampPhoto(file, {when:taken, loc:loc, context:opts.context, max:opts.max, quality:opts.quality, thumb:opts.thumb}).then(function(res){
+    return stampPhoto(file, {when:taken, loc:loc, context:opts.context, max:opts.max, quality:opts.quality}).then(function(res){
       return {res:res, taken:taken, loc:loc};
     });
   });
@@ -809,35 +1239,38 @@ $('photoInput').addEventListener('change', function(e){
   e.target.value = '';
   var target = photoTarget; photoTarget = null;
   if(!file || !target || !cur) return;
-  var f = findItem(target.sid, target.iid); if(!f) return;
-  toast('Processando foto…');
-  // Última linha do carimbo: imóvel – ambiente
-  var context = [cur.meta.imovel, f.sec.title].filter(function(x){ return x && String(x).trim(); }).join(' – ');
+  var context, code;
+  if(target.kind === 'meter'){
+    context = [cur.meta.imovel, 'Medidor de ' + meterName(target.key).toLowerCase()];
+    code = 'medidor-' + target.key;
+  } else {
+    var f = findItem(target.sid, target.iid); if(!f) return;
+    context = [cur.meta.imovel, f.sec.title]; code = (f.si+1)+'.'+(f.ii+1);
+    openDetails.add(target.iid);
+  }
+  // Última linha do carimbo: imóvel – ambiente (ou medidor)
+  context = context.filter(function(x){ return x && String(x).trim(); }).join(' – ');
+  var key = targetKey(target), inspId = cur.id;
+  processing.set(key, (processing.get(key) || 0) + 1);
+  refreshTarget(target);
+  function done(){ var n = (processing.get(key) || 1) - 1; if(n > 0) processing.set(key, n); else processing.delete(key); }
   processCapture(file, {context:context, max:1600, quality:0.72}).then(function(r){
     var loc = r.loc;
-    var rec = { id: uid('p_'), insp: cur.id, data: r.res.data, takenAt: r.taken.toISOString(),
-      lat: loc.lat==null?null:loc.lat, lng: loc.lng==null?null:loc.lng, acc: loc.acc==null?null:loc.acc, address: loc.address||'', item: (f.si+1)+'.'+(f.ii+1) };
+    var rec = { id: uid('p_'), insp: inspId, blob: r.res.blob, thumb: r.res.thumb, takenAt: r.taken.toISOString(),
+      lat: loc.lat==null?null:loc.lat, lng: loc.lng==null?null:loc.lng, acc: loc.acc==null?null:loc.acc, address: loc.address||'', item: code };
     return DB.put('photos', rec).then(function(){
+      done();
+      if(!cur || cur.id !== inspId) return;
       photoCache.set(rec.id, rec);
-      var g = findItem(target.sid, target.iid); if(!g) return;
-      g.item.photos = g.item.photos || []; g.item.photos.push(rec.id);
-      refreshItem(target.sid, target.iid); scheduleSave(); hideToast();
+      var list = targetPhotos(target); if(list) list.push(rec.id);
+      refreshTarget(target); scheduleSave();
     });
-  }).catch(function(err){ console.error(err); toast('Não foi possível salvar a foto. Tente de novo.'); });
-});
-function loadImage(file){
-  return new Promise(function(res, rej){
-    var url = URL.createObjectURL(file), img = new Image();
-    img.onload = function(){ res({img:img, url:url}); };
-    img.onerror = function(){ URL.revokeObjectURL(url); rej(new Error('imagem inválida')); };
-    img.src = url;
+  }).catch(function(err){
+    console.error(err); done();
+    if(cur && cur.id === inspId) refreshTarget(target);
+    toast('Não foi possível salvar a foto. Tente de novo.');
   });
-}
-function dataUrlToBlob(d){
-  var p = d.split(','), mime = (p[0].match(/:(.*?);/) || [])[1] || 'image/jpeg', bin = atob(p[1]), n = bin.length, u = new Uint8Array(n);
-  for(var i=0; i<n; i++) u[i] = bin.charCodeAt(i);
-  return new Blob([u], {type:mime});
-}
+});
 // Grava data e GPS nos metadados do JPEG, para a galeria colocar a foto no dia e no lugar certos.
 function withExif(dataUrl, when, loc){
   try{
@@ -857,7 +1290,15 @@ function withExif(dataUrl, when, loc){
     return P.insert(P.dump(z), dataUrl);
   }catch(e){ console.warn('EXIF', e); return dataUrl; }
 }
-// Desenha o carimbo no canto da foto. Retorna {data, thumb?}.
+// Canvas -> JPEG com EXIF -> {blob, thumb}
+function finishCanvas(c, quality, when, loc){
+  var blob = dataUrlToBlob(withExif(c.toDataURL('image/jpeg', quality), when, loc));
+  var tk = Math.min(1, 360 / Math.max(c.width, c.height)), tc = document.createElement('canvas');
+  tc.width = Math.round(c.width*tk); tc.height = Math.round(c.height*tk);
+  tc.getContext('2d').drawImage(c, 0, 0, tc.width, tc.height);
+  return canvasToBlob(tc, 0.7).then(function(t){ return {blob:blob, thumb:t}; });
+}
+// Desenha o carimbo no canto da foto. Retorna {blob, thumb}.
 function stampPhoto(file, info){
   return loadImage(file).then(function(r){
     var img = r.img, max = info.max || 1600, w = img.naturalWidth, h = img.naturalHeight;
@@ -865,7 +1306,7 @@ function stampPhoto(file, info){
     var c = document.createElement('canvas'); c.width = w; c.height = h;
     var ctx = c.getContext('2d');
     ctx.drawImage(img, 0, 0, w, h);
-    URL.revokeObjectURL(r.url);
+    r.revoke();
 
     var L = info.loc || {};
     var lines = [
@@ -895,75 +1336,286 @@ function stampPhoto(file, info){
     ctx.fillStyle = '#FFFFFF'; ctx.textBaseline = 'top';
     lines.forEach(function(l, i){ ctx.font = font(l.bold); ctx.fillText(l.t, x + padX, y + padY + i*lh); });
 
-    var out = { data: withExif(c.toDataURL('image/jpeg', info.quality || 0.72), info.when, L) };
-    if(info.thumb){
-      var tk = Math.min(1, 360 / Math.max(w, h)), tc = document.createElement('canvas');
-      tc.width = Math.round(w*tk); tc.height = Math.round(h*tk);
-      tc.getContext('2d').drawImage(c, 0, 0, tc.width, tc.height);
-      out.thumb = tc.toDataURL('image/jpeg', 0.7);
-    }
-    return out;
+    return finishCanvas(c, info.quality || 0.72, info.when, L);
   });
 }
 
-/* ---------- Visualizador de foto ---------- */
+/* ---------- Visualizador: deslizar entre fotos, zoom de pinça e duplo toque ---------- */
 var viewing = null, viewerUrl = null;
-function showViewer(src){ $('viewerImg').src = src; $('viewer').hidden = false; }
-function openViewer(sid, iid, pid){
-  var p = photoCache.get(pid); if(!p) return;
-  viewing = {kind:'item', sid:sid, iid:iid, pid:pid};
-  showViewer(p.data);
+var vz = {s:1, x:0, y:0};       // zoom e deslocamento da imagem
+function viewerList(ctx){
+  if(ctx.kind === 'shot'){ var l = []; shotsCache.forEach(function(s){ l.push(s); }); l.sort(function(a,b){ return (b.takenAt||'').localeCompare(a.takenAt||''); }); return l.map(function(s){ return s.id; }); }
+  return (targetPhotos(ctx) || []).filter(function(id){ return photoCache.has(id); });
 }
-function openShotViewer(id){
-  var s = shotsCache.get(id); if(!s) return;
-  viewing = {kind:'shot', id:id};
-  viewerUrl = URL.createObjectURL(s.blob);
-  showViewer(viewerUrl);
+function viewerCaption(ctx){
+  if(ctx.kind === 'shot') return 'Câmera';
+  if(ctx.kind === 'meter') return 'Medidor de ' + meterName(ctx.key).toLowerCase();
+  var f = findItem(ctx.sid, ctx.iid); if(!f) return '';
+  return (ctx.kind === 'prev' ? 'Antes · ' : '') + (f.si+1)+'.'+(f.ii+1)+' '+(f.item.label || '');
 }
+function openViewer(ctx, pid){
+  var list = viewerList(ctx), i = list.indexOf(pid); if(i < 0) return;
+  viewing = {ctx:ctx, list:list, i:i};
+  $('viewer').hidden = false;
+  showViewerPhoto();
+}
+function openShotViewer(id){ openViewer({kind:'shot'}, id); }
+function showViewerPhoto(dir){
+  var v = viewing; if(!v) return;
+  var id = v.list[v.i], img = $('viewerImg');
+  if(viewerUrl){ URL.revokeObjectURL(viewerUrl); viewerUrl = null; }
+  if(v.ctx.kind === 'shot'){ var s = shotsCache.get(id); viewerUrl = URL.createObjectURL(s.blob); img.src = viewerUrl; }
+  else img.src = photoUrl(photoCache.get(id), true);
+  vz = {s:1, x:0, y:0}; applyVz(false);
+  if(dir && !reduceMotion){ img.classList.remove('slide-l','slide-r'); void img.offsetWidth; img.classList.add(dir > 0 ? 'slide-l' : 'slide-r'); }
+  $('viewerCount').textContent = v.list.length > 1 ? (v.i+1) + ' de ' + v.list.length : '';
+  $('viewerCap').textContent = viewerCaption(v.ctx);
+  var p = v.ctx.kind !== 'shot' ? photoCache.get(id) : null;
+  $('viewerMark').hidden = !(v.ctx.kind === 'item' || v.ctx.kind === 'meter');
+  $('viewerMark').querySelector('span').textContent = p && p.orig ? 'Marcação' : 'Marcar';
+  $('viewerDelete').hidden = v.ctx.kind === 'prev';
+  $('viewerPrev').disabled = v.i === 0; $('viewerNext').disabled = v.i >= v.list.length - 1;
+  $('viewerPrev').hidden = $('viewerNext').hidden = v.list.length < 2;
+}
+function viewerGo(d){
+  var v = viewing; if(!v) return;
+  var j = v.i + d; if(j < 0 || j >= v.list.length){ applyVz(true); return; }
+  v.i = j; showViewerPhoto(d);
+}
+function applyVz(anim){
+  var img = $('viewerImg');
+  img.style.transition = anim && !reduceMotion ? 'transform .25s cubic-bezier(0.23,1,0.32,1)' : 'none';
+  img.style.transform = 'translate(' + vz.x + 'px,' + vz.y + 'px) scale(' + vz.s + ')';
+}
+function clampVz(){
+  var st = $('viewerStage').getBoundingClientRect(), img = $('viewerImg');
+  var iw = img.naturalWidth || 1, ih = img.naturalHeight || 1, k = Math.min(st.width/iw, st.height/ih);
+  var w = iw*k*vz.s, h = ih*k*vz.s, mx = Math.max(0, (w - st.width)/2), my = Math.max(0, (h - st.height)/2);
+  vz.x = Math.max(-mx, Math.min(mx, vz.x)); vz.y = Math.max(-my, Math.min(my, vz.y));
+}
+(function(){
+  var stage = $('viewerStage'), pts = new Map(), g = null, lastTap = 0;
+  function center(){ var a = Array.from(pts.values()); return a.length > 1 ? {x:(a[0].x+a[1].x)/2, y:(a[0].y+a[1].y)/2, d:Math.hypot(a[0].x-a[1].x, a[0].y-a[1].y)} : {x:a[0].x, y:a[0].y, d:0}; }
+  function rel(p){ var r = stage.getBoundingClientRect(); return {x:p.x - r.left - r.width/2, y:p.y - r.top - r.height/2}; }
+  stage.addEventListener('pointerdown', function(e){
+    if(e.target.closest('.viewer-nav')) return;
+    try{ stage.setPointerCapture(e.pointerId); }catch(err){}
+    pts.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    var c = center(); g = {c0:c, s0:vz.s, x0:vz.x, y0:vz.y, moved:false, t:Date.now()};
+  });
+  stage.addEventListener('pointermove', function(e){
+    if(!pts.has(e.pointerId) || !g) return;
+    pts.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    var c = center(), dx = c.x - g.c0.x, dy = c.y - g.c0.y;
+    if(Math.abs(dx) + Math.abs(dy) > 6) g.moved = true;
+    if(pts.size > 1 && g.c0.d){
+      var s = Math.max(1, Math.min(5, g.s0 * c.d / g.c0.d)), p = rel(g.c0);
+      vz.s = s; vz.x = p.x - (p.x - g.x0) * s / g.s0 + dx; vz.y = p.y - (p.y - g.y0) * s / g.s0 + dy;
+      applyVz(false);
+    } else if(vz.s > 1.01){
+      vz.x = g.x0 + dx; vz.y = g.y0 + dy; clampVz(); applyVz(false);
+    } else {
+      vz.x = dx; vz.y = 0; applyVz(false);   // deslizar para a próxima foto
+    }
+  });
+  function up(e){
+    if(!pts.has(e.pointerId)) return;
+    var wasMulti = pts.size > 1, c = center();
+    pts.delete(e.pointerId);
+    if(pts.size){ g = {c0:center(), s0:vz.s, x0:vz.x, y0:vz.y, moved:true, t:Date.now()}; return; }
+    if(!g) return;
+    var dx = c.x - g.c0.x;
+    if(!wasMulti && vz.s <= 1.01 && g.moved){
+      if(dx < -60) viewerGo(1); else if(dx > 60) viewerGo(-1); else { vz = {s:1,x:0,y:0}; applyVz(true); }
+    } else if(!g.moved && Date.now() - g.t < 300){
+      var now = Date.now();
+      if(now - lastTap < 300){ // duplo toque: zoom 2,5x no ponto tocado, ou volta
+        if(vz.s > 1.01) vz = {s:1, x:0, y:0};
+        else { var p = rel(c); vz = {s:2.5, x:-p.x*1.5, y:-p.y*1.5}; clampVz(); }
+        applyVz(true); lastTap = 0;
+      } else lastTap = now;
+    } else if(vz.s <= 1.01){ vz = {s:1,x:0,y:0}; applyVz(true); }
+    else { clampVz(); applyVz(true); }
+    g = null;
+  }
+  stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
+})();
 function closeViewer(){
   $('viewer').hidden = true; $('viewerImg').src = '';
   if(viewerUrl){ URL.revokeObjectURL(viewerUrl); viewerUrl = null; }
   viewing = null;
 }
 $('viewerClose').addEventListener('click', closeViewer);
+$('viewerPrev').addEventListener('click', function(){ viewerGo(-1); });
+$('viewerNext').addEventListener('click', function(){ viewerGo(1); });
+document.addEventListener('keydown', function(e){ if(!viewing || !$('editor').hidden) return; if(e.key === 'ArrowLeft') viewerGo(-1); if(e.key === 'ArrowRight') viewerGo(1); });
 $('viewerDelete').addEventListener('click', function(){
   if(!viewing) return;
-  var v = viewing;
+  var v = viewing, id = v.list[v.i], ctx = v.ctx;
   closeViewer();
-  if(v.kind==='shot'){ removeShots([shotsCache.get(v.id)].filter(Boolean), 'Foto excluída'); return; }
-  var f = findItem(v.sid, v.iid), rec = photoCache.get(v.pid);
-  if(!f || !rec) return;
-  var idx = f.item.photos.indexOf(v.pid);
-  f.item.photos.splice(idx, 1); photoCache.delete(v.pid);
-  DB.del('photos', v.pid);
-  refreshItem(v.sid, v.iid); scheduleSave();
+  if(ctx.kind==='shot'){ removeShots([shotsCache.get(id)].filter(Boolean), 'Foto excluída'); return; }
+  var list = targetPhotos(ctx), rec = photoCache.get(id);
+  if(!list || !rec) return;
+  var idx = list.indexOf(id);
+  list.splice(idx, 1); photoCache.delete(id); forgetUrl(id);
+  DB.del('photos', id);
+  refreshTarget(ctx); scheduleSave();
   toast('Foto excluída', function(){
-    var g = findItem(v.sid, v.iid); if(!g) return;
-    g.item.photos.splice(Math.min(idx, g.item.photos.length), 0, v.pid);
+    var l2 = targetPhotos(ctx); if(!l2) return;
+    l2.splice(Math.min(idx, l2.length), 0, id);
     photoCache.set(rec.id, rec); DB.put('photos', rec);
-    refreshItem(v.sid, v.iid); scheduleSave();
+    refreshTarget(ctx); scheduleSave();
   });
 });
 
+/* ---------- Marcar o defeito na foto (círculo, seta, traço) ---------- */
+var ed = null;
+$('viewerMark').addEventListener('click', function(){
+  if(!viewing) return;
+  var p = photoCache.get(viewing.list[viewing.i]); if(!p) return;
+  openEditor(p);
+});
+function openEditor(p){
+  var base = p.orig || p.blob;
+  loadImage(base).then(function(r){
+    ed = { p:p, img:r.img, revoke:r.revoke, shapes:(p.marks || []).map(function(s){ return JSON.parse(JSON.stringify(s)); }), tool: lsGet('vistoria_mark_tool') || 'circle', cur:null };
+    $('editor').hidden = false; hideToast();
+    setTool(ed.tool);
+    requestAnimationFrame(sizeEditor);
+  });
+}
+function sizeEditor(){
+  if(!ed) return;
+  var wrap = $('edStage').getBoundingClientRect(), iw = ed.img.naturalWidth, ih = ed.img.naturalHeight;
+  var k = Math.min(wrap.width/iw, wrap.height/ih), w = Math.round(iw*k), h = Math.round(ih*k), dpr = Math.max(1, window.devicePixelRatio||1);
+  var c = $('edCanvas'); c.style.width = w+'px'; c.style.height = h+'px'; c.width = Math.round(w*dpr); c.height = Math.round(h*dpr);
+  ed.view = {w:w, h:h, dpr:dpr};
+  drawEditor();
+}
+window.addEventListener('resize', function(){ if(ed) sizeEditor(); });
+function setTool(t){
+  if(!ed) return; ed.tool = t; lsSet('vistoria_mark_tool', t);
+  document.querySelectorAll('#editor [data-tool]').forEach(function(b){ var on = b.getAttribute('data-tool') === t; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', String(on)); });
+}
+// Desenha as marcações num contexto de largura W x H (coordenadas das formas vão de 0 a 1)
+function drawShapes(ctx, shapes, W, H){
+  var lw = Math.max(3, Math.min(W, H) * 0.008);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  function path(s){
+    ctx.beginPath();
+    if(s.t === 'circle'){
+      var cx = (s.a.x + s.b.x)/2*W, cy = (s.a.y + s.b.y)/2*H, rx = Math.abs(s.b.x - s.a.x)/2*W, ry = Math.abs(s.b.y - s.a.y)/2*H;
+      ctx.ellipse(cx, cy, Math.max(rx, 2), Math.max(ry, 2), 0, 0, Math.PI*2);
+    } else if(s.t === 'arrow'){
+      var ax = s.a.x*W, ay = s.a.y*H, bx = s.b.x*W, by = s.b.y*H, ang = Math.atan2(by-ay, bx-ax), hl = lw*5;
+      ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+      ctx.moveTo(bx - hl*Math.cos(ang - 0.45), by - hl*Math.sin(ang - 0.45)); ctx.lineTo(bx, by); ctx.lineTo(bx - hl*Math.cos(ang + 0.45), by - hl*Math.sin(ang + 0.45));
+    } else {
+      s.pts.forEach(function(q, i){ if(i) ctx.lineTo(q.x*W, q.y*H); else ctx.moveTo(q.x*W, q.y*H); });
+    }
+  }
+  shapes.forEach(function(s){
+    path(s); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = lw * 1.9; ctx.stroke();
+    path(s); ctx.strokeStyle = '#E5231B'; ctx.lineWidth = lw; ctx.stroke();
+  });
+}
+function drawEditor(){
+  var c = $('edCanvas'), ctx = c.getContext('2d'), v = ed.view;
+  ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+  ctx.clearRect(0, 0, v.w, v.h);
+  ctx.drawImage(ed.img, 0, 0, v.w, v.h);
+  drawShapes(ctx, ed.shapes.concat(ed.cur ? [ed.cur] : []), v.w, v.h);
+  $('edUndo').disabled = !ed.shapes.length;
+}
+(function(){
+  var c = $('edCanvas');
+  function pt(e){ var r = c.getBoundingClientRect(); return {x:Math.max(0, Math.min(1, (e.clientX - r.left)/r.width)), y:Math.max(0, Math.min(1, (e.clientY - r.top)/r.height))}; }
+  c.addEventListener('pointerdown', function(e){
+    if(!ed || ed.cur) return;
+    try{ c.setPointerCapture(e.pointerId); }catch(err){}
+    var p = pt(e);
+    ed.cur = ed.tool === 'free' ? {t:'free', pts:[p]} : {t:ed.tool, a:p, b:p};
+    drawEditor();
+  });
+  c.addEventListener('pointermove', function(e){
+    if(!ed || !ed.cur) return;
+    var p = pt(e);
+    if(ed.cur.t === 'free') ed.cur.pts.push(p); else ed.cur.b = p;
+    drawEditor();
+  });
+  function end(){
+    if(!ed || !ed.cur) return;
+    var s = ed.cur, big = s.t === 'free' ? s.pts.length > 2 : Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y) > 0.02;
+    if(big) ed.shapes.push(s);
+    ed.cur = null; drawEditor();
+  }
+  c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+})();
+$('editor').addEventListener('click', function(e){
+  var b = e.target.closest('[data-tool],[data-ed]'); if(!b || !ed) return;
+  if(b.hasAttribute('data-tool')) return setTool(b.getAttribute('data-tool'));
+  var a = b.getAttribute('data-ed');
+  if(a === 'undo'){ ed.shapes.pop(); drawEditor(); }
+  if(a === 'cancel') closeEditor();
+  if(a === 'save') saveMarks();
+});
+function closeEditor(){ if(ed && ed.revoke) ed.revoke(); ed = null; $('editor').hidden = true; }
+function saveMarks(){
+  var p = ed.p, shapes = ed.shapes, img = ed.img;
+  $('edSave').disabled = true;
+  var jobP;
+  if(!shapes.length){
+    // sem marcações: volta para a foto original
+    jobP = p.orig ? makeThumb(p.orig, 360).then(function(t){ p.blob = p.orig; p.thumb = t; delete p.orig; delete p.marks; }) : Promise.resolve();
+  } else {
+    var c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    var ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0); drawShapes(ctx, shapes, c.width, c.height);
+    var when = p.takenAt ? new Date(p.takenAt) : new Date();
+    jobP = finishCanvas(c, 0.8, when, {lat:p.lat, lng:p.lng}).then(function(r){
+      if(!p.orig) p.orig = p.blob;
+      p.blob = r.blob; p.thumb = r.thumb; p.marks = shapes;
+    });
+  }
+  jobP.then(function(){ return DB.put('photos', p); }).then(function(){
+    $('edSave').disabled = false;
+    forgetUrl(p.id); closeEditor();
+    if(viewing){ refreshTarget(viewing.ctx); showViewerPhoto(); }
+    scheduleSave();
+    toast(shapes.length ? 'Marcação salva. A foto original continua guardada.' : 'Marcação removida');
+  }).catch(function(err){ console.error(err); $('edSave').disabled = false; toast('Não foi possível salvar a marcação.'); });
+}
+
 /* ---------- Assinaturas ---------- */
 var SIG_LABEL = { vistoriador:'Vistoriador', construtora:'Representante da construtora' };
+// Assinatura vale para o conteúdo do momento em que foi feita. Se algo mudar depois, ela fica "desatualizada".
+function sigStale(k){ var g = cur && cur.signatures[k]; return !!(g && g.fp && g.fp !== contentFp(cur)); }
 function renderSignatures(){
   document.querySelectorAll('.sig-box').forEach(function(b){
-    var k = b.getAttribute('data-sig'), data = cur.signatures[k];
+    var k = b.getAttribute('data-sig'), sig = cur.signatures[k];
     var who = k==='vistoriador' ? cur.meta.responsavel : cur.meta.construtora;
-    b.classList.toggle('is-signed', !!data);
-    b.querySelector('.sig-img').innerHTML = data ? '<img src="'+data+'" alt="Assinatura">' : icon('sign')+'&nbsp;Tocar para assinar';
+    b.classList.toggle('is-signed', !!sig);
+    b.querySelector('.sig-img').innerHTML = sig ? '<img src="'+sig.img+'" alt="Assinatura">' : icon('sign')+'&nbsp;Tocar para assinar';
     b.querySelector('.sig-label').textContent = (who ? who + ' · ' : '') + (k==='vistoriador'?'Vistoriador':'Construtora');
+    b.querySelector('.sig-when').textContent = sig ? (sig.at ? 'Assinado em ' + fmtDT(sig.at) : 'Assinado') : '';
+  });
+  refreshSigWarnings();
+}
+function refreshSigWarnings(){
+  if(!cur) return;
+  document.querySelectorAll('.sig-box').forEach(function(b){
+    var stale = sigStale(b.getAttribute('data-sig'));
+    b.classList.toggle('is-stale', stale);
+    b.querySelector('.sig-warn').hidden = !stale;
   });
 }
 document.querySelectorAll('.sig-box').forEach(function(b){
   b.addEventListener('click', function(){ openSignature(b.getAttribute('data-sig')); });
 });
 function openSignature(key){
-  var has = !!cur.signatures[key];
+  var has = !!cur.signatures[key], stale = sigStale(key);
   openSheet(
     '<h3>Assinatura — '+SIG_LABEL[key]+'</h3>'+
-    '<p class="sheet-sub">Assine com o dedo dentro do quadro.</p>'+
+    (stale ? '<p class="sheet-sub warn">A vistoria mudou depois desta assinatura, por isso ela não vai no relatório. Assine de novo para confirmar a versão atual.</p>' : '<p class="sheet-sub">Assine com o dedo dentro do quadro. A data e a hora ficam registradas.</p>')+
     '<div class="sig-pad-wrap"><canvas class="sig-pad" id="sigPad"></canvas><div class="sig-baseline"></div><div class="sig-hint">'+esc((key==='vistoriador'?cur.meta.responsavel:cur.meta.construtora) || SIG_LABEL[key])+'</div></div>'+
     '<div class="sheet-actions">'+
       '<button type="button" class="btn btn-quiet" data-x="clear">'+(has?'Remover':'Limpar')+'</button>'+
@@ -978,11 +1630,11 @@ function openSignature(key){
         ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#17202B'; ctx.lineWidth = 2.4;
       }
       size();
-      if(has){
-        var im = new Image(); im.onload = function(){ var r = cv.getBoundingClientRect(); ctx.drawImage(im, 0, 0, r.width, r.height); }; im.src = cur.signatures[key];
+      if(has && !stale){
+        var im = new Image(); im.onload = function(){ var r = cv.getBoundingClientRect(); ctx.drawImage(im, 0, 0, r.width, r.height); }; im.src = cur.signatures[key].img;
       }
       function pt(e){ var r = cv.getBoundingClientRect(); return {x:e.clientX-r.left, y:e.clientY-r.top}; }
-      cv.addEventListener('pointerdown', function(e){ cv.setPointerCapture(e.pointerId); last = pt(e); drawn = true; ctx.beginPath(); ctx.arc(last.x, last.y, 1.1, 0, Math.PI*2); ctx.fillStyle='#17202B'; ctx.fill(); });
+      cv.addEventListener('pointerdown', function(e){ try{ cv.setPointerCapture(e.pointerId); }catch(err){} last = pt(e); drawn = true; ctx.beginPath(); ctx.arc(last.x, last.y, 1.1, 0, Math.PI*2); ctx.fillStyle='#17202B'; ctx.fill(); });
       cv.addEventListener('pointermove', function(e){
         if(!last) return;
         var evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
@@ -1000,7 +1652,11 @@ function openSignature(key){
           if(has){ cur.signatures[key] = null; renderSignatures(); scheduleSave(); closeSheet(); return; }
           var r = cv.getBoundingClientRect(); ctx.clearRect(0,0,r.width,r.height); drawn = false;
         } else {
-          if(drawn || has){ cur.signatures[key] = drawn ? cv.toDataURL('image/png') : cur.signatures[key]; renderSignatures(); scheduleSave(); }
+          if(drawn){
+            cur.signatures[key] = { img: cv.toDataURL('image/png'), at: new Date().toISOString(), fp: null };
+            cur.signatures[key].fp = contentFp(cur);
+            renderSignatures(); scheduleSave();
+          }
           closeSheet();
         }
       });
@@ -1037,10 +1693,12 @@ $('btnInspMenu').addEventListener('click', function(){
     '<div class="menu">'+
       '<button class="menu-item" data-m="edit" type="button">'+icon('pencil')+'<span>'+(editMode?'Concluir edição':'Editar checklist')+'<small>Renomear, excluir e duplicar ambientes e itens</small></span></button>'+
       '<button class="menu-item" data-m="tpl" type="button">'+icon('tpl')+'<span>Salvar checklist como modelo<small>Reaproveitar este checklist em novas vistorias</small></span></button>'+
+      '<button class="menu-item" data-m="rev" type="button">'+icon('redo')+'<span>Nova vistoria das pendências<small>Re-vistoria só com os itens '+(isRevist()?'não corrigidos':'reprovados')+', com as fotos de antes</small></span></button>'+
+      '<button class="menu-item" data-m="compact" type="button">'+icon('rows')+'<span>'+(compact ? 'Usar itens detalhados' : 'Usar itens compactos')+'<small>'+(compact ? 'Botões grandes e anotação sempre à mostra' : 'Uma linha por item, detalhes ao tocar')+'</small></span></button>'+
       '<button class="menu-item" data-m="expand" type="button">'+icon('chevron')+'<span>Abrir todos os ambientes</span></button>'+
       '<button class="menu-item" data-m="collapse" type="button">'+icon('chevron')+'<span>Recolher ambientes concluídos</span></button>'+
       '<button class="menu-item" data-m="gallery" type="button">'+icon('download')+'<span>Salvar fotos na galeria<small>'+(nPhotos ? plural(nPhotos,'foto','fotos') : 'Nenhuma foto ainda')+'</small></span></button>'+
-      '<button class="menu-item" data-m="backup" type="button">'+icon('download')+'<span>Exportar backup<small>Arquivo .json com respostas, fotos e assinaturas</small></span></button>'+
+      '<button class="menu-item" data-m="backup" type="button">'+icon('download')+'<span>Exportar backup<small>'+(cur.backupAt ? 'Último: '+agoText(cur.backupAt)+(needsBackup(cur)?', com alterações depois':'') : 'Nunca feito')+' · arquivo .zip</small></span></button>'+
       geoMenuHTML()+
       '<button class="menu-item" data-m="theme" type="button">'+icon(dark?'sun':'moon')+'<span>'+(dark?'Usar tema claro':'Usar tema escuro')+'</span></button>'+
     '</div>',
@@ -1051,6 +1709,8 @@ $('btnInspMenu').addEventListener('click', function(){
         if(geoMenuAction(m)) return;
         if(m==='edit'){ closeSheet(); setEditMode(!editMode); }
         if(m==='tpl') saveAsTemplate();
+        if(m==='rev') startRevistoria();
+        if(m==='compact'){ compact = !compact; lsSet('vistoria_compact', compact ? '1' : '0'); closeSheet(); renderSections(); }
         if(m==='expand'){ collapsed.clear(); renderSections(); closeSheet(); }
         if(m==='collapse'){ cur.sections.forEach(function(s){ var st = secStats(s); if(st.total && st.done===st.total) collapsed.add(s.id); }); renderSections(); closeSheet(); }
         if(m==='theme'){ applyTheme(dark?'light':'dark'); closeSheet(); }
@@ -1071,12 +1731,13 @@ function downloadBlob(blob, name){
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(function(){ URL.revokeObjectURL(url); }, 30000);
 }
-function showReady(title, blob, name, mime){
+// onDone: chamado quando o arquivo foi baixado ou compartilhado
+function showReady(title, blob, name, mime, onDone, extra){
   var file = new File([blob], name, {type:mime});
   var share = canShareFile(file);
   $('sheetBody').innerHTML =
     '<h3>'+esc(title)+'</h3>'+
-    '<p class="sheet-sub">'+esc(name)+' · '+fmtBytes(blob.size)+'</p>'+
+    '<p class="sheet-sub">'+esc(name)+' · '+fmtBytes(blob.size)+(extra ? ' · '+esc(extra) : '')+'</p>'+
     '<div class="sheet-actions">'+
       (share ? '<button type="button" class="btn btn-quiet" data-x="dl">'+icon('download')+'<span>Baixar</span></button><button type="button" class="btn btn-primary" data-x="share">'+icon('share')+'<span>Compartilhar</span></button>'
              : '<button type="button" class="btn btn-quiet" data-x="close">Fechar</button><button type="button" class="btn btn-primary" data-x="dl">'+icon('download')+'<span>Baixar</span></button>')+
@@ -1086,136 +1747,287 @@ function showReady(title, blob, name, mime){
     var b = e.target.closest('[data-x]'); if(!b) return;
     var x = b.getAttribute('data-x');
     if(x==='close') closeSheet();
-    if(x==='dl') downloadBlob(blob, name);
-    if(x==='share') navigator.share({files:[file], title:name}).catch(function(err){ if(err && err.name!=='AbortError') downloadBlob(blob, name); });
+    if(x==='dl'){ downloadBlob(blob, name); if(onDone) onDone(); }
+    if(x==='share') navigator.share({files:[file], title:name}).then(function(){ if(onDone) onDone(); }).catch(function(err){ if(err && err.name!=='AbortError'){ downloadBlob(blob, name); if(onDone) onDone(); } });
   };
 }
 function busy(msg){ $('sheetBody').onclick = null; $('sheetBody').innerHTML = '<div class="report-busy"><span class="spinner"></span>'+esc(msg)+'</div>'; }
-function baseName(){ return 'vistoria-' + (slug(cur.meta.imovel) || 'imovel') + '-' + (cur.meta.data || todayISO()); }
+function baseName(){ return (isRevist() ? 're-vistoria-' : 'vistoria-') + (slug(cur.meta.imovel) || 'imovel') + '-' + (cur.meta.data || todayISO()); }
 
-/* ---------- Backup ---------- */
-function exportBackup(){
-  saveNow();
+/* ---------- Backup (.zip com backup.json + fotos JPG) ---------- */
+// list: vistorias a salvar (padrão: a aberta)
+function exportBackup(list){
+  var single = !list;
+  var pre = single ? saveNow().then(function(){ return [cur]; }) : Promise.resolve(list);
   if($('sheet').hidden) openSheet('');
   busy('Preparando backup…');
-  var photos = [];
-  photoCache.forEach(function(p){ photos.push(p); });
-  setTimeout(function(){
-    var data = JSON.stringify({ app:'vistoria-imovel', version:2, exportedAt:new Date().toISOString(), inspection:cur, photos:photos });
-    var blob = new Blob([data], {type:'application/json'});
-    showReady('Backup pronto', blob, baseName() + '.json', 'application/json');
-  }, 30);
+  pre.then(function(insps){
+    var files = [], manifest = { app:'vistoria-imovel', version:3, exportedAt:new Date().toISOString(), inspections:[] }, enc = new TextEncoder();
+    return insps.reduce(function(chain, v, vi){
+      return chain.then(function(){ return DB.photosOf(v.id); }).then(function(ph){
+        var dir = 'fotos/' + pad(vi+1) + '-' + (slug(v.meta.imovel) || 'vistoria') + '/';
+        var metas = [];
+        return ph.reduce(function(c2, p, pi){
+          return c2.then(function(){
+            var m = Object.assign({}, p); delete m.blob; delete m.thumb; delete m.orig; delete m.data;
+            var base = dir + (p.item ? String(p.item).replace(/[^\w.-]/g,'_') + '-' : '') + (pi+1);
+            m.file = base + '.jpg';
+            var jobs = [ p.blob ? blobToBytes(p.blob) : Promise.resolve(null) ];
+            if(p.orig){ m.origFile = base + '-original.jpg'; jobs.push(blobToBytes(p.orig)); }
+            return Promise.all(jobs).then(function(b){
+              if(b[0]) files.push({name:m.file, data:b[0]});
+              if(b[1]) files.push({name:m.origFile, data:b[1]});
+              metas.push(m);
+            });
+          });
+        }, Promise.resolve()).then(function(){ manifest.inspections.push({ inspection:v, photos:metas }); });
+      });
+    }, Promise.resolve()).then(function(){
+      files.unshift({ name:'backup.json', data: enc.encode(JSON.stringify(manifest)) });
+      var name = insps.length === 1
+        ? 'backup-vistoria-' + (slug(insps[0].meta.imovel) || 'imovel') + '-' + todayISO() + '.zip'
+        : 'backup-vistorias-' + todayISO() + '.zip';
+      var ids = insps.map(function(v){ return v.id; });
+      showReady('Backup pronto', makeZip(files), name, 'application/zip', function(){ markBackedUp(ids); },
+        insps.length > 1 ? plural(insps.length,'vistoria','vistorias') : '');
+    });
+  }).catch(function(err){ console.error(err); $('sheetBody').innerHTML = '<h3>Não foi possível montar o backup</h3><p class="sheet-sub">'+esc(String(err && err.message || err))+'</p>'; });
+}
+function markBackedUp(ids){
+  var at = new Date().toISOString();
+  if(cur && ids.indexOf(cur.id) >= 0){ cur.backupAt = at; }
+  return Promise.all(ids.map(function(id){
+    return DB.get('inspections', id).then(function(v){ if(!v) return; v.backupAt = at; if(cur && cur.id === id) v = Object.assign(cur, {backupAt:at}); return DB.put('inspections', v); });
+  })).then(function(){ if(location.hash === '#/vistorias') renderList(); });
 }
 $('importInput').addEventListener('change', function(e){
   var file = e.target.files && e.target.files[0]; e.target.value = '';
   if(!file) return;
-  file.text().then(function(txt){
-    var d = JSON.parse(txt);
-    if(!d || d.app!=='vistoria-imovel' || !d.inspection || !Array.isArray(d.inspection.sections)) throw new Error('formato');
-    var insp = d.inspection, newId = uid('v_'), idMap = {};
-    var photos = (d.photos||[]).map(function(p){ var nid = uid('p_'); idMap[p.id] = nid; return Object.assign({}, p, {id:nid, insp:newId}); });
-    insp.id = newId;
-    insp.sections.forEach(function(s){ s.items.forEach(function(it){ it.photos = (it.photos||[]).map(function(p){ return idMap[p]; }).filter(Boolean); }); });
-    insp.updatedAt = new Date().toISOString();
-    return Promise.all([DB.put('inspections', insp), DB.putMany('photos', photos)]).then(function(){
-      toast('Backup importado: ' + (insp.meta.imovel || 'vistoria sem nome'));
+  toast('Lendo o backup…');
+  var isZip = /\.zip$/i.test(file.name) || file.type === 'application/zip';
+  var p = isZip ? blobToBytes(file).then(readZip).then(function(z){
+      if(!z['backup.json']) throw new Error('formato');
+      return { manifest: JSON.parse(new TextDecoder().decode(z['backup.json'])), files: z };
+    })
+    : file.text().then(function(t){
+      var d = JSON.parse(t);
+      if(!d || d.app!=='vistoria-imovel' || !d.inspection) throw new Error('formato');
+      return { manifest: { app:d.app, inspections:[{ inspection:d.inspection, photos:d.photos || [] }] }, files: {} };
+    });
+  p.then(function(r){
+    var m = r.manifest;
+    if(!m || m.app !== 'vistoria-imovel' || !Array.isArray(m.inspections)) throw new Error('formato');
+    return m.inspections.reduce(function(chain, entry){
+      return chain.then(function(){ return importOne(entry, r.files); });
+    }, Promise.resolve()).then(function(){
+      toast(m.inspections.length === 1 ? 'Backup importado: ' + (m.inspections[0].inspection.meta.imovel || 'vistoria sem nome') : plural(m.inspections.length,'vistoria importada','vistorias importadas'));
       renderList();
     });
   }).catch(function(err){ console.error(err); toast('Este arquivo não é um backup válido deste app.'); });
 });
+// Importa sempre como cópia nova (ids novos), para nunca sobrescrever o que já está no aparelho
+function importOne(entry, files){
+  var insp = normalize(entry.inspection);
+  if(!Array.isArray(insp.sections)) return Promise.reject(new Error('formato'));
+  var newId = uid('v_'), idMap = {}, now = new Date().toISOString();
+  var jobs = (entry.photos || []).map(function(p){
+    var nid = uid('p_'); idMap[p.id] = nid;
+    var rec = Object.assign({}, p, {id:nid, insp:newId}); delete rec.file; delete rec.origFile; delete rec.data;
+    var blob = p.file && files[p.file] ? new Blob([files[p.file]], {type:'image/jpeg'}) : p.data ? dataUrlToBlob(p.data) : null;
+    if(!blob) return Promise.resolve(null);
+    rec.blob = blob;
+    if(p.origFile && files[p.origFile]) rec.orig = new Blob([files[p.origFile]], {type:'image/jpeg'});
+    return makeThumb(blob, 360).then(function(t){ rec.thumb = t; return rec; }, function(){ return rec; });
+  });
+  return Promise.all(jobs).then(function(recs){
+    recs = recs.filter(Boolean);
+    function remap(arr){ return (arr||[]).map(function(x){ return idMap[x]; }).filter(Boolean); }
+    insp.id = newId;
+    insp.sections.forEach(function(s){ s.items.forEach(function(it){ it.photos = remap(it.photos); if(it.prev) it.prev.photos = remap(it.prev.photos); }); });
+    Object.keys(insp.meters).forEach(function(k){ insp.meters[k].photos = remap(insp.meters[k].photos); });
+    delete insp.deletedAt; insp.updatedAt = now; insp.backupAt = now;
+    return Promise.all([DB.put('inspections', insp), DB.putMany('photos', recs)]);
+  });
+}
 
 /* =========================================================
    RELATÓRIO
    ========================================================= */
-$('btnReport').addEventListener('click', function(){
+var reportScope = 'full';
+// Problemas que valem um aviso antes de gerar o relatório
+function reportIssues(){
+  var out = [];
+  cur.sections.forEach(function(sec, si){ sec.items.forEach(function(it, ii){
+    if(it.status !== 'reprovado') return;
+    var ph = (it.photos||[]).filter(function(p){ return photoCache.has(p); }).length, miss = [];
+    if(!(it.comment||'').trim()) miss.push('sem descrição');
+    if(!ph) miss.push('sem foto');
+    if(miss.length) out.push({sid:sec.id, iid:it.id, code:(si+1)+'.'+(ii+1), label:it.label, miss:miss, noText:!(it.comment||'').trim()});
+  }); });
+  return out;
+}
+function goToItem(sid, iid, focusNote){
+  closeSheet();
+  if(editMode) setEditMode(false);
+  if(filter !== 'all') setFilter('all');
+  openDetails.add(iid); openNotes.add(iid);
+  setCollapsed(sid, false); refreshItem(sid, iid);
+  var n = $('it-'+iid); if(!n) return;
+  setTimeout(function(){
+    n.scrollIntoView({block:'center', behavior: reduceMotion?'auto':'smooth'}); flash(n);
+    var ta = n.querySelector('.item-note'); if(focusNote && ta) setTimeout(function(){ ta.focus(); }, reduceMotion ? 0 : 350);
+  }, 340);
+}
+$('btnReport').addEventListener('click', openReportSheet);
+function openReportSheet(){
   saveNow();
-  var s = statsOf(cur);
-  openSheet(
-    '<h3>Gerar relatório</h3>'+
+  var s = statsOf(cur), issues = reportIssues(), stale = ['vistoriador','construtora'].filter(sigStale), rv = isRevist();
+  var h = '<h3>Gerar relatório</h3>'+
     '<div class="report-stats">'+
-      '<span class="pill ok">'+plural(s.ok,'aprovado','aprovados')+'</span>'+
-      '<span class="pill bad">'+plural(s.bad,'reprovado','reprovados')+'</span>'+
+      '<span class="pill ok">'+okWord(s.ok)+'</span>'+
+      '<span class="pill bad">'+badWord(s.bad)+'</span>'+
       (s.na?'<span class="pill">'+s.na+' N/A</span>':'')+
       (s.pend?'<span class="pill">'+plural(s.pend,'pendente','pendentes')+'</span>':'')+
+    '</div>';
+  if(s.pend) h += '<p class="sheet-sub">Os itens pendentes entram no relatório como “pendente”.</p>';
+  if(issues.length){
+    h += '<div class="issues"><p class="issues-title">'+icon('note')+(issues.length === 1 ? '1 item '+(rv?'não corrigido':'reprovado')+' está incompleto' : issues.length+' itens '+(rv?'não corrigidos':'reprovados')+' estão incompletos')+'</p>'+
+      issues.slice(0, 8).map(function(x){
+        return '<button type="button" class="issue" data-go="'+x.sid+'|'+x.iid+'|'+(x.noText?1:0)+'"><span class="issue-code">'+x.code+'</span><span class="issue-label">'+esc(x.label || 'Item sem descrição')+'<small>'+x.miss.join(' e ')+'</small></span>'+icon('arrow')+'</button>';
+      }).join('') + (issues.length > 8 ? '<p class="sheet-sub" style="margin:6px 0 0">e mais '+(issues.length-8)+'.</p>' : '') + '</div>';
+  }
+  if(stale.length) h += '<p class="sheet-sub warn">'+(stale.length === 2 ? 'As duas assinaturas foram feitas' : 'A assinatura '+(stale[0]==='vistoriador'?'do vistoriador':'da construtora')+' foi feita')+' antes das últimas alterações e não vai no relatório. Assine de novo no fim da vistoria.</p>';
+  h += '<div class="seg-ctl" role="group" aria-label="Conteúdo do relatório">'+
+      '<button type="button" data-scope="full" aria-pressed="'+(reportScope==='full')+'" class="'+(reportScope==='full'?'is-on':'')+'">Completo</button>'+
+      '<button type="button" data-scope="bad" aria-pressed="'+(reportScope==='bad')+'" class="'+(reportScope==='bad'?'is-on':'')+'">Só pendências</button>'+
     '</div>'+
-    (s.pend ? '<p class="sheet-sub">Os itens pendentes entram no relatório como “pendente”.</p>' : '')+
+    '<p class="sheet-sub scope-hint">'+(reportScope==='full' ? 'Dados, medidores, '+(rv?'itens não corrigidos':'itens reprovados')+' com fotos e o checklist inteiro.' : 'Só os '+(rv?'itens não corrigidos':'itens reprovados')+', com fotos grandes. Bom para mandar à construtora.')+'</p>'+
     '<div class="menu">'+
       '<button class="menu-item" data-r="pdf" type="button">'+icon('file')+'<span>PDF<small>Para enviar à construtora e imprimir</small></span></button>'+
       '<button class="menu-item" data-r="docx" type="button">'+icon('pencil')+'<span>Word (DOCX)<small>Para editar o texto antes de enviar</small></span></button>'+
-    '</div>',
-    function(body){
-      body.addEventListener('click', function(e){
-        var b = e.target.closest('[data-r]'); if(!b) return;
-        var kind = b.getAttribute('data-r');
-        busy(kind==='pdf' ? 'Montando o PDF…' : 'Montando o DOCX…');
-        setTimeout(function(){
-          try{
-            if(kind==='pdf') showReady('Relatório pronto', buildPDF(), baseName()+'.pdf', 'application/pdf');
-            else showReady('Relatório pronto', buildDOCX(), baseName()+'.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-          }catch(err){
-            console.error(err);
-            $('sheetBody').innerHTML = '<h3>Não foi possível gerar o relatório</h3><p class="sheet-sub">'+esc(String(err && err.message || err))+'</p><div class="sheet-actions"><button class="btn btn-quiet" type="button" data-x="close">Fechar</button></div>';
-            $('sheetBody').onclick = function(ev){ if(ev.target.closest('[data-x="close"]')) closeSheet(); };
-          }
-        }, 40);
-      });
+    '</div>';
+  openSheet(h, function(body){
+    body.addEventListener('click', function(e){
+      var g = e.target.closest('[data-go]');
+      if(g){ var a = g.getAttribute('data-go').split('|'); goToItem(a[0], a[1], a[2] === '1'); return; }
+      var sc = e.target.closest('[data-scope]');
+      if(sc){ reportScope = sc.getAttribute('data-scope'); openReportSheet(); return; }
+      var b = e.target.closest('[data-r]'); if(!b) return;
+      var kind = b.getAttribute('data-r'), scope = reportScope;
+      busy(kind==='pdf' ? 'Montando o PDF…' : 'Montando o DOCX…');
+      setTimeout(function(){
+        (kind==='pdf' ? buildPDF(scope) : buildDOCX(scope)).then(function(blob){
+          var nm = baseName() + (scope==='bad' ? '-pendencias' : '') + (kind==='pdf' ? '.pdf' : '.docx');
+          showReady('Relatório pronto', blob, nm, kind==='pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        }).catch(function(err){
+          console.error(err); dropAssets();
+          $('sheetBody').innerHTML = '<h3>Não foi possível gerar o relatório</h3><p class="sheet-sub">'+esc(String(err && err.message || err))+'</p><div class="sheet-actions"><button class="btn btn-quiet" type="button" data-x="close">Fechar</button></div>';
+          $('sheetBody').onclick = function(ev){ if(ev.target.closest('[data-x="close"]')) closeSheet(); };
+        });
+      }, 40);
     });
-});
+  });
+}
 
 /* Itens agrupados para o relatório */
 function reportModel(){
   var rows = [], bad = [];
+  function ph(ids){ return (ids||[]).map(function(p){ return photoCache.get(p); }).filter(Boolean); }
   cur.sections.forEach(function(sec, si){
     var items = sec.items.map(function(it, ii){
       var r = { code:(si+1)+'.'+(ii+1), label:it.label||'(sem descrição)', status:it.status, comment:it.comment||'',
-        photos:(it.photos||[]).map(function(p){ return photoCache.get(p); }).filter(Boolean), section:sec.title };
+        photos:ph(it.photos), section:sec.title||'Ambiente sem nome',
+        prev: it.prev ? { comment: it.prev.comment || '', photos: ph(it.prev.photos) } : null };
       if(it.status==='reprovado') bad.push(r);
       return r;
     });
     rows.push({ n:si+1, title:sec.title||'Ambiente sem nome', stats:secStats(sec), items:items });
   });
-  return { sections:rows, bad:bad, stats:statsOf(cur) };
+  var meters = METERS.map(function(m){ var d = cur.meters[m.k]; return { name:m.t, reading:d.reading||'', photos:ph(d.photos) }; })
+    .filter(function(m){ return m.reading || m.photos.length; });
+  return { sections:rows, bad:bad, stats:statsOf(cur), meters:meters };
+}
+function metaRows(){
+  var m = cur.meta, rows = [];
+  rows.push(['Imóvel / unidade', m.imovel || '-']);
+  if(m.bloco) rows.push(['Bloco / torre', m.bloco]);
+  rows.push(['Endereço', m.endereco || '-']);
+  if(m.comprador) rows.push(['Comprador', m.comprador]);
+  if(m.contrato) rows.push(['Nº do contrato', m.contrato]);
+  rows.push([isRevist() ? 'Data da re-vistoria' : 'Data da vistoria', fmtDateBR(m.data)]);
+  if(isRevist() && cur.parentDate) rows.push(['Vistoria original', fmtDateBR(cur.parentDate)]);
+  rows.push(['Vistoriador', m.responsavel || '-']);
+  rows.push(['Representante da construtora', m.construtora || '-']);
+  if(m.chaves) rows.push(['Chaves entregues', m.chaves]);
+  return rows;
 }
 // Fontes padrão do PDF só têm Latin-1/WinAnsi
 function pdfSafe(s){
   return String(s==null?'':s).replace(/[—–]/g,'-').replace(/…/g,'...').replace(/[‘’]/g,"'").replace(/[“”]/g,'"')
     .replace(/[^\x00-\xFF]/g,'');
 }
+// Bytes e tamanho de cada foto, carregados uma vez
+function photoAsset(p){
+  if(p._asset) return Promise.resolve(p._asset);
+  return Promise.all([blobToBytes(p.blob), loadImage(p.blob)]).then(function(r){
+    var a = { bytes:r[0], w:r[1].img.naturalWidth, h:r[1].img.naturalHeight }; r[1].revoke();
+    Object.defineProperty(p, '_asset', {value:a, enumerable:false, configurable:true, writable:true});
+    return a;
+  });
+}
+function dropAssets(){ photoCache.forEach(function(p){ if(p._asset) delete p._asset; }); }
 
-function buildPDF(){
+async function buildPDF(scope){
   var jsPDF = window.jspdf && window.jspdf.jsPDF;
   if(!jsPDF) throw new Error('Biblioteca de PDF não carregou. Recarregue a página.');
-  var doc = new jsPDF({unit:'pt', format:'a4'});
+  var doc = new jsPDF({unit:'pt', format:'a4', compress:true});
   var PW = doc.internal.pageSize.getWidth(), PH = doc.internal.pageSize.getHeight();
   var M = 42, W = PW - M*2, BOTTOM = PH - 48, y = M;
   var C = { ink:[23,32,43], ink2:[75,86,101], ink3:[122,132,147], line:[212,218,225], fill:[243,245,248],
-            accent:[31,79,163], ok:[22,119,74], bad:[191,49,40], na:[90,101,116], okbg:[226,241,232], badbg:[251,230,227] };
-  var model = reportModel(), st = model.stats;
+            accent:[31,79,163], ok:[22,119,74], bad:[191,49,40], na:[90,101,116] };
+  var model = reportModel(), st = model.stats, rv = isRevist(), onlyBad = scope === 'bad';
+  var ST = rv ? {aprovado:'CORRIGIDO', reprovado:'NÃO CORRIGIDO', na:'N/A', pendente:'PENDENTE'} : {aprovado:'APROVADO', reprovado:'REPROVADO', na:'N/A', pendente:'PENDENTE'};
 
   function color(c){ doc.setTextColor(c[0],c[1],c[2]); }
   function font(style, size){ doc.setFont('helvetica', style||'normal'); doc.setFontSize(size||10); }
   function ensure(h){ if(y + h > BOTTOM){ doc.addPage(); y = M; return true; } return false; }
-  function hr(c){ doc.setDrawColor.apply(doc, c||C.line); doc.setLineWidth(.6); doc.line(M, y, M+W, y); }
+  function hr(c, x0){ doc.setDrawColor.apply(doc, c||C.line); doc.setLineWidth(.6); doc.line(x0 || M, y, M+W, y); }
   function wrap(t, w){ return doc.splitTextToSize(pdfSafe(t), w); }
-  function heading(t){
-    ensure(40); y += 6;
-    font('bold', 13); color(C.ink); doc.text(pdfSafe(t), M, y + 10); y += 22;
+  function heading(t, sub, need){
+    ensure(need || 44); y += 8;
+    font('bold', 13.5); color(C.ink); doc.text(pdfSafe(t), M, y + 10); y += 18;
+    if(sub){ font('italic', 8.5); color(C.ink3); doc.text(pdfSafe(sub), M, y + 4); y += 12; }
+    y += 4;
+  }
+  function textBlock(t, x, w, style, size, c, lh){
+    font(style, size); color(c);
+    wrap(t, w).forEach(function(l){ ensure(lh); doc.text(l, x, y + size*0.8); y += lh; });
+  }
+  // Fotos grandes, uma por linha
+  function fit(a, x0, maxH){ var w = M + W - x0, h = w * a.h / a.w; if(h > maxH){ h = maxH; w = h * a.w / a.h; } return {w:w, h:h}; }
+  async function photos(list, x0, caption, maxHt){
+    var w0 = M + W - x0, maxH = maxHt || 380;
+    for(var i=0; i<list.length; i++){
+      var a = await photoAsset(list[i]), ratio = a.w / a.h, w = w0, h = w / ratio;
+      if(h > maxH){ h = maxH; w = h * ratio; }
+      ensure(h + 18);
+      try{ doc.addImage(a.bytes, 'JPEG', x0, y + 2, w, h, 'p' + list[i].id, 'NONE'); }catch(e){ console.warn(e); }
+      y += h + 4;
+      font('normal', 7.5); color(C.ink3);
+      doc.text(pdfSafe(caption + (list.length > 1 ? ' - foto ' + (i+1) + ' de ' + list.length : '') + (list[i].orig ? ' (com marcação)' : '')), x0, y + 7);
+      y += 14;
+    }
   }
 
   // Cabeçalho
-  font('bold', 9); color(C.accent); doc.text('RELATÓRIO DE VISTORIA DE IMÓVEL', M, y + 8);
+  font('bold', 9); color(C.accent);
+  doc.text(pdfSafe((rv ? 'RELATÓRIO DE RE-VISTORIA' : 'RELATÓRIO DE VISTORIA DE IMÓVEL') + (onlyBad ? ' - PENDÊNCIAS' : '')), M, y + 8);
   y += 26;
   font('bold', 19); color(C.ink);
   wrap(cur.meta.imovel || 'Imóvel sem identificação', W).forEach(function(l){ doc.text(l, M, y); y += 23; });
   y += 2;
-  var meta = [
-    ['Endereço', cur.meta.endereco || '-'],
-    ['Data da vistoria', fmtDateBR(cur.meta.data)],
-    ['Vistoriador', cur.meta.responsavel || '-'],
-    ['Representante da construtora', cur.meta.construtora || '-']
-  ];
-  meta.forEach(function(r){
-    var lines = wrap(r[1], W - 170);
+  metaRows().forEach(function(r){
+    font('normal', 10.5); var lines = wrap(r[1], W - 170);
     ensure(lines.length*13 + 4);
     font('normal', 9.5); color(C.ink3); doc.text(pdfSafe(r[0]), M, y + 9);
     font('normal', 10.5); color(C.ink); lines.forEach(function(l, i){ doc.text(l, M + 170, y + 9 + i*13); });
@@ -1224,7 +2036,7 @@ function buildPDF(){
   y += 10;
 
   // Resumo em caixas
-  var boxes = [['Itens', st.total, C.ink], ['Aprovados', st.ok, C.ok], ['Reprovados', st.bad, C.bad], ['Não se aplica', st.na, C.na], ['Pendentes', st.pend, C.ink2]];
+  var boxes = [['Itens', st.total, C.ink], [rv?'Corrigidos':'Aprovados', st.ok, C.ok], [rv?'Não corrigidos':'Reprovados', st.bad, C.bad], ['Não se aplica', st.na, C.na], ['Pendentes', st.pend, C.ink2]];
   var bw = (W - 4*8) / 5, bh = 48;
   ensure(bh + 10);
   boxes.forEach(function(b, i){
@@ -1233,113 +2045,113 @@ function buildPDF(){
     font('bold', 18); color(b[2]); doc.text(String(b[1]), x + 10, y + 24);
     font('normal', 8.5); color(C.ink2); doc.text(pdfSafe(b[0]), x + 10, y + 39);
   });
-  y += bh + 18;
+  y += bh + 14;
 
-  // Tabela de reprovações
-  heading('Itens reprovados (' + model.bad.length + ')');
-  if(!model.bad.length){
-    font('normal', 10.5); color(C.ink2); doc.text('Nenhum item reprovado.', M, y + 4); y += 18;
-  } else {
-    var cx = [M, M + 40, M + 230], cw = [36, 182, W - 230];
-    function head(){
-      doc.setFillColor.apply(doc, C.fill); doc.rect(M, y, W, 20, 'F');
-      font('bold', 8.5); color(C.ink2);
-      doc.text('Nº', cx[0]+6, y + 13); doc.text('Ambiente / item', cx[1], y + 13); doc.text('Problema encontrado', cx[2], y + 13);
-      y += 20;
+  // Medidores
+  if(!onlyBad && model.meters.length){
+    heading('Leituras dos medidores');
+    for(var mi=0; mi<model.meters.length; mi++){
+      var mt = model.meters[mi];
+      ensure(20);
+      font('bold', 10.5); color(C.ink); doc.text(pdfSafe(mt.name), M, y + 9);
+      font('normal', 10.5); doc.text(pdfSafe(mt.reading || 'Leitura não anotada'), M + 170, y + 9);
+      y += 18;
+      await photos(mt.photos, M, 'Medidor de ' + mt.name.toLowerCase(), 260);
+      y += 2;
     }
-    head();
-    model.bad.forEach(function(r){
-      font('bold', 9.5); var l1 = wrap(r.section, cw[1]-6);
-      font('normal', 9.5); var l1b = wrap(r.label, cw[1]-6);
-      var obs = (r.comment || 'Sem descrição.') + (r.photos.length ? '  (' + plural(r.photos.length, 'foto', 'fotos') + ' no item ' + r.code + ')' : '');
-      var l2 = wrap(obs, cw[2]-6);
-      var h = Math.max(l1.length + l1b.length, l2.length) * 12 + 10;
-      if(ensure(h)) head();
-      font('bold', 9); color(C.bad); doc.text(r.code, cx[0]+6, y + 13);
-      font('bold', 9.5); color(C.ink); l1.forEach(function(l, i){ doc.text(l, cx[1], y + 13 + i*12); });
-      font('normal', 9.5); color(C.ink); l1b.forEach(function(l, i){ doc.text(l, cx[1], y + 13 + (l1.length+i)*12); });
-      font('normal', 9.5); color(C.ink2); l2.forEach(function(l, i){ doc.text(l, cx[2], y + 13 + i*12); });
-      y += h; hr();
-    });
-    y += 8;
+  }
+
+  // Pendências, com fotos grandes
+  heading((rv ? 'Itens não corrigidos (' : 'Itens reprovados (') + model.bad.length + ')', model.bad.length ? 'As fotos têm data, hora e localização gravadas na imagem no momento da captura.' : '', model.bad.length ? 200 : 44);
+  if(!model.bad.length){
+    font('normal', 10.5); color(C.ink2); doc.text(rv ? 'Nenhum item ficou sem correção.' : 'Nenhum item reprovado.', M, y + 4); y += 18;
+  } else {
+    for(var bi=0; bi<model.bad.length; bi++){
+      var r = model.bad[bi];
+      // mantém o título do item junto da primeira foto
+      var firstPh = (r.prev && r.prev.photos[0]) || r.photos[0], need = 70;
+      if(firstPh){ font('normal', 10.5); need = 28 + wrap(r.comment || 'x', W - 46).length * 13.5 + 30 + fit(await photoAsset(firstPh), M + 46, 380).h; }
+      if(need > BOTTOM - M) need = 70;
+      ensure(need);
+      doc.setFillColor(251,230,227); doc.rect(M, y, W, 22, 'F');
+      font('bold', 10); color(C.bad); doc.text(r.code, M + 8, y + 15);
+      font('bold', 10); color(C.ink); doc.text(wrap(r.section + ' - ' + r.label, W - 60)[0], M + 46, y + 15);
+      y += 28;
+      var lbl = wrap(r.section + ' - ' + r.label, W - 60);
+      if(lbl.length > 1){ textBlock(lbl.slice(1).join(' '), M + 46, W - 60, 'bold', 10, C.ink, 13); }
+      if(r.prev){
+        textBlock('Antes' + (cur.parentDate ? ' (' + fmtDateBR(cur.parentDate) + ')' : '') + ': ' + (r.prev.comment || 'sem descrição'), M + 46, W - 46, 'italic', 9.5, C.ink2, 12.5);
+        y += 4;
+        await photos(r.prev.photos, M + 46, 'Antes - item ' + r.code);
+        textBlock((rv ? 'Agora: ' : '') + (r.comment || 'Sem descrição.'), M + 46, W - 46, 'normal', 10.5, C.ink, 13.5);
+      } else {
+        textBlock(r.comment || 'Sem descrição.', M + 46, W - 46, 'normal', 10.5, C.ink, 13.5);
+      }
+      y += 6;
+      await photos(r.photos, M + 46, 'Item ' + r.code);
+      y += 6;
+    }
   }
 
   // Checklist completo
-  heading('Checklist completo');
-  font('italic', 8.5); color(C.ink3);
-  doc.text('As fotos têm data, hora e localização gravadas na imagem no momento da captura.', M, y); y += 14;
-
-  model.sections.forEach(function(sec){
-    ensure(56);
-    doc.setFillColor.apply(doc, C.fill); doc.rect(M, y, W, 24, 'F');
-    font('bold', 11); color(C.ink); doc.text(pdfSafe(sec.n + '. ' + sec.title), M + 8, y + 16);
-    font('normal', 9); color(C.ink2); doc.text(sec.stats.done + '/' + sec.stats.total, M + W - 8, y + 16, {align:'right'});
-    y += 30;
-    sec.items.forEach(function(r){
-      var stColor = r.status==='aprovado'?C.ok : r.status==='reprovado'?C.bad : r.status==='na'?C.na : C.ink3;
-      var stTxt = r.status==='aprovado'?'APROVADO' : r.status==='reprovado'?'REPROVADO' : r.status==='na'?'N/A' : 'PENDENTE';
-      font('normal', 10); var lab = wrap(r.label, W - 40 - 90);
-      ensure(lab.length*13 + 8);
-      font('normal', 8.5); color(C.ink3); doc.text(r.code, M + 6, y + 9);
-      font('normal', 10); color(C.ink); lab.forEach(function(l, i){ doc.text(l, M + 40, y + 9 + i*13); });
-      font('bold', 8.5); color(stColor); doc.text(stTxt, M + W - 6, y + 9, {align:'right'});
-      y += lab.length*13 + 4;
-      if(r.comment){
-        font('italic', 9.5); var cl = wrap(r.comment, W - 40 - 20);
-        cl.forEach(function(l){ ensure(13); color(C.ink2); doc.text(l, M + 40, y + 8); y += 12.5; });
-        y += 2;
+  if(!onlyBad){
+    heading('Checklist completo', 'As fotos dos itens ' + (rv ? 'não corrigidos' : 'reprovados') + ' estão na seção anterior.', 110);
+    for(var si=0; si<model.sections.length; si++){
+      var sec = model.sections[si];
+      ensure(76);
+      doc.setFillColor.apply(doc, C.fill); doc.rect(M, y, W, 24, 'F');
+      font('bold', 11); color(C.ink); doc.text(pdfSafe(sec.n + '. ' + sec.title), M + 8, y + 16);
+      font('normal', 9); color(C.ink2); doc.text(sec.stats.done + '/' + sec.stats.total, M + W - 8, y + 16, {align:'right'});
+      y += 30;
+      for(var ii=0; ii<sec.items.length; ii++){
+        var it = sec.items[ii], k = it.status || 'pendente';
+        var stColor = k==='aprovado'?C.ok : k==='reprovado'?C.bad : k==='na'?C.na : C.ink3;
+        font('normal', 10); var lab = wrap(it.label, W - 40 - 100);
+        ensure(lab.length*13 + 8);
+        font('normal', 8.5); color(C.ink3); doc.text(it.code, M + 6, y + 9);
+        font('normal', 10); color(C.ink); lab.forEach(function(l, i){ doc.text(l, M + 40, y + 9 + i*13); });
+        font('bold', 8.5); color(stColor); doc.text(pdfSafe(ST[k]), M + W - 6, y + 9, {align:'right'});
+        y += lab.length*13 + 4;
+        if(it.prev && it.status !== 'reprovado' && it.prev.comment){ textBlock('Antes: ' + it.prev.comment, M + 40, W - 60, 'italic', 9, C.ink3, 12); }
+        if(it.comment){ textBlock(it.comment, M + 40, W - 60, 'italic', 9.5, C.ink2, 12.5); y += 2; }
+        if(it.photos.length && it.status !== 'reprovado'){ y += 2; await photos(it.photos, M + 40, 'Item ' + it.code); }
+        doc.setDrawColor.apply(doc, C.line); doc.setLineWidth(.4); doc.line(M + 40, y + 2, M + W, y + 2);
+        y += 8;
       }
-      if(r.photos.length){
-        var gap = 8, perRow = 3, cellW = (W - 40 - gap*(perRow-1)) / perRow, maxH = 150;
-        for(var i=0; i<r.photos.length; i += perRow){
-          var row = r.photos.slice(i, i+perRow), dims = row.map(function(p){
-            var pr = doc.getImageProperties(p.data), ratio = pr.width/pr.height, w = cellW, h = w/ratio;
-            if(h > maxH){ h = maxH; w = h*ratio; }
-            return {w:w, h:h};
-          });
-          var rh = Math.max.apply(null, dims.map(function(d){ return d.h; }));
-          ensure(rh + 8);
-          row.forEach(function(p, j){
-            try{ doc.addImage(p.data, 'JPEG', M + 40 + j*(cellW+gap), y + 2, dims[j].w, dims[j].h, undefined, 'FAST'); }catch(e){}
-          });
-          y += rh + 8;
-        }
-      }
-      doc.setDrawColor.apply(doc, C.line); doc.setLineWidth(.4); doc.line(M + 40, y + 2, M + W, y + 2);
       y += 8;
-    });
-    y += 8;
-  });
+    }
+  }
 
   if(cur.observacoes){
     heading('Observações gerais');
-    font('normal', 10.5); color(C.ink);
-    wrap(cur.observacoes, W).forEach(function(l){ ensure(14); doc.text(l, M, y + 4); y += 14; });
+    textBlock(cur.observacoes, M, W, 'normal', 10.5, C.ink, 14);
     y += 8;
   }
 
-  // Assinaturas
-  ensure(150);
+  // Assinaturas (as feitas antes de alterações ficam de fora)
+  ensure(160);
   heading('Assinaturas');
   var colW = (W - 30) / 2;
   [['vistoriador', cur.meta.responsavel, 'Vistoriador'], ['construtora', cur.meta.construtora, 'Representante da construtora']].forEach(function(s, i){
-    var x = M + i*(colW + 30), sig = cur.signatures[s[0]];
-    if(sig){
+    var x = M + i*(colW + 30), sig = cur.signatures[s[0]], stale = sigStale(s[0]);
+    if(sig && !stale){
       try{
-        var pr = doc.getImageProperties(sig), ratio = pr.width/pr.height, h = 64, w = h*ratio;
+        var pr = doc.getImageProperties(sig.img), ratio = pr.width/pr.height, h = 64, w = h*ratio;
         if(w > colW){ w = colW; h = w/ratio; }
-        doc.addImage(sig, 'PNG', x, y + 70 - h, w, h);
+        doc.addImage(sig.img, 'PNG', x, y + 70 - h, w, h);
       }catch(e){}
     }
     doc.setDrawColor.apply(doc, C.ink3); doc.setLineWidth(.7); doc.line(x, y + 74, x + colW, y + 74);
     font('bold', 10); color(C.ink); doc.text(pdfSafe(s[1] || ' '), x, y + 89);
     font('normal', 9); color(C.ink2); doc.text(pdfSafe(s[2]), x, y + 102);
+    font('normal', 8); color(C.ink3);
+    if(sig && !stale && sig.at) doc.text(pdfSafe('Assinado em ' + fmtDT(sig.at)), x, y + 114);
   });
-  y += 110;
+  y += 124;
 
   // Rodapé com páginas
   var n = doc.internal.getNumberOfPages();
-  var footL = pdfSafe('Vistoria - ' + (cur.meta.imovel || 'imovel') + ' - ' + fmtDateBR(cur.meta.data));
+  var footL = pdfSafe((rv ? 'Re-vistoria - ' : 'Vistoria - ') + (cur.meta.imovel || 'imovel') + ' - ' + fmtDateBR(cur.meta.data));
   for(var p=1; p<=n; p++){
     doc.setPage(p);
     doc.setDrawColor.apply(doc, C.line); doc.setLineWidth(.5); doc.line(M, PH - 32, M + W, PH - 32);
@@ -1347,63 +2159,131 @@ function buildPDF(){
     doc.text(footL, M, PH - 20);
     doc.text('Página ' + p + ' de ' + n, M + W, PH - 20, {align:'right'});
   }
+  dropAssets();
   return doc.output('blob');
 }
 
-function buildDOCX(){
+async function buildDOCX(scope){
   if(!window.htmlDocx) throw new Error('Biblioteca de DOCX não carregou. Recarregue a página.');
-  var model = reportModel(), st = model.stats;
+  var model = reportModel(), st = model.stats, rv = isRevist(), onlyBad = scope === 'bad';
   var col = { aprovado:'#16774A', reprovado:'#BF3128', na:'#5A6574', pendente:'#7A8493' };
-  var lbl = { aprovado:'APROVADO', reprovado:'REPROVADO', na:'N/A', pendente:'PENDENTE' };
+  var lbl = rv ? { aprovado:'CORRIGIDO', reprovado:'NÃO CORRIGIDO', na:'N/A', pendente:'PENDENTE' } : { aprovado:'APROVADO', reprovado:'REPROVADO', na:'N/A', pendente:'PENDENTE' };
+  // Uma foto por linha, ocupando a largura da página (até ~16 cm)
+  async function imgs(list, caption){
+    var out = '';
+    for(var i=0; i<list.length; i++){
+      var a = await photoAsset(list[i]), url = await blobToDataUrl(list[i].blob);
+      var w = 600, h = Math.round(w * a.h / a.w);
+      if(h > 520){ h = 520; w = Math.round(h * a.w / a.h); }
+      out += '<p style="margin:6pt 0 0"><img src="' + url + '" width="' + w + '" height="' + h + '"></p>' +
+        '<p class="small" style="margin:0 0 8pt">' + esc(caption + (list.length > 1 ? ' – foto ' + (i+1) + ' de ' + list.length : '') + (list[i].orig ? ' (com marcação)' : '')) + '</p>';
+    }
+    return out;
+  }
   var h = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>'+
     'body{font-family:Calibri,Arial,sans-serif;color:#17202B;font-size:11pt;}'+
     'h1{font-size:20pt;margin:0 0 6pt;} h2{font-size:14pt;margin:18pt 0 6pt;} h3{font-size:12pt;margin:14pt 0 4pt;background:#F3F5F8;padding:4pt 6pt;}'+
+    'h4{font-size:11.5pt;margin:14pt 0 4pt;background:#FBE6E3;padding:4pt 6pt;}'+
     'table{border-collapse:collapse;width:100%;} td,th{padding:4pt 6pt;vertical-align:top;font-size:10.5pt;text-align:left;}'+
-    '.meta td.k{color:#4B5665;width:170pt;} .bad th{background:#F3F5F8;border-bottom:1pt solid #D4DAE1;} .bad td{border-bottom:1pt solid #E4E8ED;}'+
-    '.it td{border-bottom:1pt solid #E4E8ED;} .code{color:#7A8493;font-family:Consolas,monospace;width:34pt;} .st{font-weight:bold;width:80pt;text-align:right;}'+
+    '.meta td.k{color:#4B5665;width:170pt;}'+
+    '.it td{border-bottom:1pt solid #E4E8ED;} .code{color:#7A8493;font-family:Consolas,monospace;width:34pt;} .st{font-weight:bold;width:90pt;text-align:right;}'+
     '.cm{color:#4B5665;font-style:italic;} .small{color:#7A8493;font-size:9pt;}'+
     '</style></head><body>';
-  h += '<p class="small" style="color:#1F4FA3;font-weight:bold">RELATÓRIO DE VISTORIA DE IMÓVEL</p>';
-  h += '<h1>' + esc(cur.meta.imovel || 'Imóvel sem identificação') + '</h1>';
-  h += '<table class="meta">' +
-    '<tr><td class="k">Endereço</td><td>' + esc(cur.meta.endereco || '—') + '</td></tr>' +
-    '<tr><td class="k">Data da vistoria</td><td>' + esc(fmtDateBR(cur.meta.data)) + '</td></tr>' +
-    '<tr><td class="k">Vistoriador</td><td>' + esc(cur.meta.responsavel || '—') + '</td></tr>' +
-    '<tr><td class="k">Representante da construtora</td><td>' + esc(cur.meta.construtora || '—') + '</td></tr>' +
-    '<tr><td class="k">Resumo</td><td>' + st.total + ' itens: ' + plural(st.ok,'aprovado','aprovados') + ', ' + plural(st.bad,'reprovado','reprovados') + ', ' + st.na + ' não se aplica, ' + plural(st.pend,'pendente','pendentes') + '</td></tr>' +
-  '</table>';
-  h += '<h2>Itens reprovados (' + model.bad.length + ')</h2>';
-  if(!model.bad.length) h += '<p>Nenhum item reprovado.</p>';
-  else {
-    h += '<table class="bad"><tr><th>Nº</th><th>Ambiente / item</th><th>Problema encontrado</th></tr>';
-    model.bad.forEach(function(r){
-      h += '<tr><td style="color:#BF3128;font-weight:bold">' + r.code + '</td><td><b>' + esc(r.section) + '</b><br>' + esc(r.label) + '</td><td>' + esc(r.comment || 'Sem descrição.') + (r.photos.length ? ' <span class="small">(' + plural(r.photos.length,'foto','fotos') + ' no item ' + r.code + ')</span>' : '') + '</td></tr>';
-    });
-    h += '</table>';
+  h += '<p class="small" style="color:#1F4FA3;font-weight:bold">' + (rv ? 'RELATÓRIO DE RE-VISTORIA' : 'RELATÓRIO DE VISTORIA DE IMÓVEL') + (onlyBad ? ' – PENDÊNCIAS' : '') + '</p>';
+  h += '<h1>' + esc(cur.meta.imovel || 'Imóvel sem identificação') + '</h1><table class="meta">';
+  metaRows().forEach(function(r){ h += '<tr><td class="k">' + esc(r[0]) + '</td><td>' + esc(r[1] === '-' ? '—' : r[1]) + '</td></tr>'; });
+  h += '<tr><td class="k">Resumo</td><td>' + st.total + ' itens: ' + okWord(st.ok) + ', ' + badWord(st.bad) + ', ' + st.na + ' não se aplica, ' + plural(st.pend,'pendente','pendentes') + '</td></tr></table>';
+  if(!onlyBad && model.meters.length){
+    h += '<h2>Leituras dos medidores</h2>';
+    for(var mi=0; mi<model.meters.length; mi++){
+      var mt = model.meters[mi];
+      h += '<p><b>' + esc(mt.name) + ':</b> ' + esc(mt.reading || 'leitura não anotada') + '</p>' + await imgs(mt.photos, 'Medidor de ' + mt.name.toLowerCase());
+    }
   }
-  h += '<h2>Checklist completo</h2><p class="small">As fotos têm data, hora e localização gravadas na imagem no momento da captura.</p>';
-  model.sections.forEach(function(sec){
-    h += '<h3>' + sec.n + '. ' + esc(sec.title) + ' (' + sec.stats.done + '/' + sec.stats.total + ')</h3><table class="it">';
-    sec.items.forEach(function(r){
-      var k = r.status || 'pendente';
-      h += '<tr><td class="code">' + r.code + '</td><td>' + esc(r.label);
-      if(r.comment) h += '<br><span class="cm">' + esc(r.comment) + '</span>';
-      if(r.photos.length){
-        h += '<br>' + r.photos.map(function(p){ return '<img src="' + p.data + '" width="200" style="width:150pt;margin:4pt 4pt 0 0">'; }).join(' ');
+  h += '<h2>' + (rv ? 'Itens não corrigidos (' : 'Itens reprovados (') + model.bad.length + ')</h2>';
+  if(!model.bad.length) h += '<p>' + (rv ? 'Nenhum item ficou sem correção.' : 'Nenhum item reprovado.') + '</p>';
+  else {
+    h += '<p class="small">As fotos têm data, hora e localização gravadas na imagem no momento da captura.</p>';
+    for(var bi=0; bi<model.bad.length; bi++){
+      var r = model.bad[bi];
+      h += '<h4><span style="color:#BF3128">' + r.code + '</span> &nbsp;' + esc(r.section) + ' – ' + esc(r.label) + '</h4>';
+      if(r.prev){
+        h += '<p class="cm">Antes' + (cur.parentDate ? ' (' + fmtDateBR(cur.parentDate) + ')' : '') + ': ' + esc(r.prev.comment || 'sem descrição') + '</p>' + await imgs(r.prev.photos, 'Antes – item ' + r.code);
+        h += '<p>Agora: ' + esc(r.comment || 'Sem descrição.') + '</p>';
+      } else h += '<p>' + esc(r.comment || 'Sem descrição.') + '</p>';
+      h += await imgs(r.photos, 'Item ' + r.code);
+    }
+  }
+  if(!onlyBad){
+    h += '<h2>Checklist completo</h2><p class="small">As fotos dos itens ' + (rv ? 'não corrigidos' : 'reprovados') + ' estão na seção anterior.</p>';
+    for(var si=0; si<model.sections.length; si++){
+      var sec = model.sections[si];
+      h += '<h3>' + sec.n + '. ' + esc(sec.title) + ' (' + sec.stats.done + '/' + sec.stats.total + ')</h3><table class="it">';
+      for(var ii=0; ii<sec.items.length; ii++){
+        var it = sec.items[ii], k = it.status || 'pendente';
+        h += '<tr><td class="code">' + it.code + '</td><td>' + esc(it.label);
+        if(it.prev && it.status !== 'reprovado' && it.prev.comment) h += '<br><span class="small">Antes: ' + esc(it.prev.comment) + '</span>';
+        if(it.comment) h += '<br><span class="cm">' + esc(it.comment) + '</span>';
+        h += '</td><td class="st" style="color:' + col[k] + '">' + lbl[k] + '</td></tr>';
+        if(it.photos.length && it.status !== 'reprovado') h += '<tr><td></td><td colspan="2">' + await imgs(it.photos, 'Item ' + it.code) + '</td></tr>';
       }
-      h += '</td><td class="st" style="color:' + col[k] + '">' + lbl[k] + '</td></tr>';
-    });
-    h += '</table>';
-  });
+      h += '</table>';
+    }
+  }
   if(cur.observacoes) h += '<h2>Observações gerais</h2><p>' + esc(cur.observacoes).replace(/\n/g,'<br>') + '</p>';
   h += '<h2>Assinaturas</h2><table><tr>';
   [['vistoriador', cur.meta.responsavel, 'Vistoriador'], ['construtora', cur.meta.construtora, 'Representante da construtora']].forEach(function(s){
-    var sig = cur.signatures[s[0]];
-    h += '<td style="width:50%;padding-right:24pt">' + (sig ? '<img src="' + sig + '" width="220" style="width:160pt">' : '<br><br><br>') +
-      '<div style="border-top:1pt solid #7A8493;padding-top:4pt"><b>' + esc(s[1] || '') + '</b><br><span class="small">' + s[2] + '</span></div></td>';
+    var sig = cur.signatures[s[0]], ok = sig && !sigStale(s[0]);
+    h += '<td style="width:50%;padding-right:24pt">' + (ok ? '<img src="' + sig.img + '" width="220" height="80">' : '<br><br><br>') +
+      '<div style="border-top:1pt solid #7A8493;padding-top:4pt"><b>' + esc(s[1] || '') + '</b><br><span class="small">' + s[2] + (ok && sig.at ? '<br>Assinado em ' + fmtDT(sig.at) : '') + '</span></div></td>';
   });
   h += '</tr></table></body></html>';
+  dropAssets();
   return window.htmlDocx.asBlob(h);
+}
+
+/* =========================================================
+   RE-VISTORIA: nova vistoria só com as pendências
+   ========================================================= */
+function startRevistoria(){
+  saveNow();
+  var bad = []; cur.sections.forEach(function(s){ s.items.forEach(function(it){ if(it.status === 'reprovado') bad.push(it); }); });
+  if(!bad.length){ closeSheet(); toast(isRevist() ? 'Nenhum item ficou sem correção' : 'Esta vistoria não tem itens reprovados'); return; }
+  openSheet(
+    '<h3>Nova vistoria das pendências</h3>'+
+    '<p class="sheet-sub">Cria uma re-vistoria com '+plural(bad.length,'item','itens')+' '+(isRevist()?'não corrigidos':'reprovados')+'. Cada item leva a descrição e as fotos de antes, e você marca <b>Corrigido</b> ou <b>Não corrigido</b>. Esta vistoria não muda.</p>'+
+    '<div class="sheet-actions"><button type="button" class="btn btn-quiet" data-x="no">Cancelar</button><button type="button" class="btn btn-primary" data-x="yes">Criar re-vistoria</button></div>',
+    function(body){ body.addEventListener('click', function(e){
+      var x = e.target.closest('[data-x]'); if(!x) return;
+      if(x.getAttribute('data-x') !== 'yes'){ closeSheet(); return; }
+      busy('Copiando itens e fotos…');
+      makeRevistoria().then(function(v){ closeSheet(); location.hash = '#/v/' + v.id; })
+        .catch(function(err){ console.error(err); toast('Não foi possível criar a re-vistoria.'); });
+    }); });
+}
+function makeRevistoria(){
+  var src = cur, v = newInspection([]), copies = [];
+  v.kind = 'revistoria'; v.parentId = src.id; v.parentDate = src.meta.data;
+  v.meta = Object.assign({}, src.meta, { data: todayISO() });
+  ['vistoriador','construtora'].forEach(function(k){ v.signatures[k] = null; });
+  function copyPhotos(ids){
+    return (ids||[]).map(function(id){
+      var p = photoCache.get(id); if(!p) return null;
+      var c = Object.assign({}, p, { id: uid('p_'), insp: v.id, before: true });
+      copies.push(c); return c.id;
+    }).filter(Boolean);
+  }
+  v.sections = src.sections.map(function(s){
+    var items = s.items.filter(function(it){ return it.status === 'reprovado'; }).map(function(it){
+      var n = makeItem(it.label);
+      // Numa re-vistoria de re-vistoria, o "antes" é o histórico mais recente
+      n.prev = { comment: it.comment || '', photos: copyPhotos(it.photos) };
+      if(it.prev && !n.prev.photos.length) n.prev.photos = copyPhotos(it.prev.photos);
+      return n;
+    });
+    return items.length ? { id: uid('s_'), title: s.title, items: items } : null;
+  }).filter(Boolean);
+  return Promise.all([DB.put('inspections', v), DB.putMany('photos', copies)]).then(function(){ return v; });
 }
 
 /* =========================================================
@@ -1464,18 +2344,29 @@ function galleryFromInspection(){
   var recs = [];
   photoCache.forEach(function(p){ recs.push(p); });
   if(!recs.length){ closeSheet(); toast('Esta vistoria ainda não tem fotos'); return; }
+  recs = recs.filter(function(p){ return p.blob && !p.before; });
+  if(!recs.length){ closeSheet(); toast('Esta vistoria ainda não tem fotos novas'); return; }
   recs.sort(function(a,b){ return (a.takenAt||'').localeCompare(b.takenAt||''); });
   var base = 'vistoria-' + (slug(cur.meta.imovel) || 'imovel');
   openGallerySheet(recs.map(function(p, i){
     var d = p.takenAt ? new Date(p.takenAt) : new Date();
-    return { name: base + '-' + (p.item ? p.item + '-' : '') + stampName(d) + '-' + (i+1) + '.jpg', blob: dataUrlToBlob(p.data) };
+    return { name: base + '-' + (p.item ? p.item + '-' : '') + stampName(d) + '-' + (i+1) + '.jpg', blob: p.blob };
   }));
 }
 
 /* =========================================================
    CÂMERA: sessão de fotos com carimbo
    ========================================================= */
-var shotsCache = new Map();
+var shotsCache = new Map(), camBusy = 0, camUrls = [];
+function renderCamBusy(){
+  var g = $('shotGrid'); g.querySelectorAll('.shot.is-busy').forEach(function(n){ n.remove(); });
+  for(var i=0;i<camBusy;i++) g.insertAdjacentHTML('afterbegin', '<span class="shot is-busy" aria-label="Processando foto"><span class="spinner"></span></span>');
+  if(camBusy) $('camEmpty').hidden = true;
+}
+function shotThumb(s){
+  if(typeof s.thumb === 'string') return s.thumb;            // fotos antigas: miniatura em texto
+  var u = URL.createObjectURL(s.thumb || s.blob); camUrls.push(u); return u;
+}
 function renderCam(){
   $('camLabel').value = lsGet('vistoria_cam_label') || '';
   return DB.all('shots').then(function(list){
@@ -1484,9 +2375,11 @@ function renderCam(){
     var pending = list.filter(function(s){ return !s.saved; }).length;
     $('camState').textContent = list.length ? plural(list.length,'foto','fotos') + (pending ? ' · ' + pending + ' para salvar' : ' · todas salvas') : 'Nenhuma foto';
     $('camEmpty').hidden = list.length > 0;
+    camUrls.forEach(function(u){ URL.revokeObjectURL(u); }); camUrls = [];
     $('shotGrid').innerHTML = list.map(function(s){
-      return '<button type="button" class="shot'+(s.saved?' is-saved':'')+'" data-id="'+esc(s.id)+'" aria-label="Ver foto de '+esc(fmtDateTime(new Date(s.takenAt)))+(s.saved?' (já salva na galeria)':'')+'"><img src="'+s.thumb+'" alt="">'+(s.saved?'<span class="badge">'+icon('check')+'</span>':'')+'</button>';
+      return '<button type="button" class="shot'+(s.saved?' is-saved':'')+'" data-id="'+esc(s.id)+'" aria-label="Ver foto de '+esc(fmtDateTime(new Date(s.takenAt)))+(s.saved?' (já salva na galeria)':'')+'"><img src="'+shotThumb(s)+'" alt="">'+(s.saved?'<span class="badge">'+icon('check')+'</span>':'')+'</button>';
     }).join('');
+    renderCamBusy();
     var g = $('btnGallery'); g.disabled = !pending;
     g.querySelector('span').textContent = pending ? 'Salvar (' + pending + ')' : 'Salvar';
   });
@@ -1499,13 +2392,15 @@ $('camInput').addEventListener('change', function(e){
   e.target.value = '';
   if(!file) return;
   var label = $('camLabel').value.trim();
-  toast('Processando foto…');
-  processCapture(file, {context:label, max:2560, quality:0.86, thumb:true}).then(function(r){
+  // miniatura provisória enquanto a foto é processada
+  camBusy++; renderCamBusy();
+  processCapture(file, {context:label, max:2560, quality:0.86}).then(function(r){
+    camBusy--;
     var loc = r.loc;
-    var rec = { id: uid('c_'), blob: dataUrlToBlob(r.res.data), thumb: r.res.thumb, takenAt: r.taken.toISOString(),
+    var rec = { id: uid('c_'), blob: r.res.blob, thumb: r.res.thumb, takenAt: r.taken.toISOString(),
       lat: loc.lat==null?null:loc.lat, lng: loc.lng==null?null:loc.lng, acc: loc.acc==null?null:loc.acc, address: loc.address||'', label: label, saved: false };
-    return DB.put('shots', rec).then(function(){ hideToast(); haptic(); if(location.hash==='#/camera') return renderCam(); });
-  }).catch(function(err){ console.error(err); toast('Não foi possível salvar a foto. Tente de novo.'); });
+    return DB.put('shots', rec).then(function(){ haptic(); if(location.hash==='#/camera') return renderCam(); });
+  }).catch(function(err){ console.error(err); camBusy = Math.max(0, camBusy-1); renderCamBusy(); toast('Não foi possível salvar a foto. Tente de novo.'); });
 });
 $('shotGrid').addEventListener('click', function(e){
   var b = e.target.closest('.shot'); if(b) openShotViewer(b.getAttribute('data-id'));
@@ -1576,8 +2471,10 @@ function renderHome(){
   var standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone;
   $('installTip').hidden = !!standalone;
   return Promise.all([DB.all('inspections'), DB.all('shots')]).then(function(r){
-    var n = r[0].length, p = r[1].filter(function(s){ return !s.saved; }).length;
-    $('homeInspMeta').textContent = n ? plural(n,'vistoria salva','vistorias salvas') : 'Nenhuma vistoria ainda';
+    var live = r[0].filter(function(v){ return !v.deletedAt; }), n = live.length, p = r[1].filter(function(s){ return !s.saved; }).length;
+    var nb = live.filter(needsBackup).length, im = $('homeInspMeta');
+    im.textContent = (n ? plural(n,'vistoria salva','vistorias salvas') : 'Nenhuma vistoria ainda') + (nb ? ' · ' + nb + ' sem backup atualizado' : '');
+    im.classList.toggle('is-alert', nb > 0);
     var m = $('homeCamMeta'); m.textContent = p ? plural(p,'foto para salvar','fotos para salvar') : 'Nenhuma foto pendente';
     m.classList.toggle('is-alert', p > 0);
   });
@@ -1597,7 +2494,7 @@ function migrateLegacy(){
     insp.observacoes = old.observacoes || '';
     insp.sections = (old.sections||[]).map(function(s){
       return { id: s.id || uid('s_'), title: s.title, items: (s.items||[]).map(function(it){
-        var ids = (it.photos||[]).map(function(d){ var id = uid('p_'); photos.push({id:id, insp:insp.id, data:d, takenAt:null}); return id; });
+        var ids = (it.photos||[]).map(function(d){ var id = uid('p_'); photos.push({id:id, insp:insp.id, blob:dataUrlToBlob(d), takenAt:null}); return id; });
         return { id: it.id || uid('i_'), label: it.label, status: it.status || null, comment: it.comment || '', photos: ids };
       }) };
     });
@@ -1609,8 +2506,9 @@ function migrateLegacy(){
 
 function route(){
   var h = location.hash, m = h.match(/^#\/v\/(.+)$/);
-  closeSheet(); closeViewer(); hideToast();
-  if(!m){ if(cur) saveNow(); cur = null; editMode = false; window.scrollTo(0, 0); }
+  closeSheet(); closeViewer(); if(ed) closeEditor(); hideToast();
+  if(cur && (!m || decodeURIComponent(m[1]) !== cur.id)) saveNow();
+  if(!m){ cur = null; editMode = false; revokeAllUrls(); window.scrollTo(0, 0); }
   if(m) openInspection(decodeURIComponent(m[1]));
   else if(h==='#/vistorias'){ showView('list'); renderList(); }
   else if(h==='#/camera'){ showView('cam'); renderCam(); }
@@ -1618,14 +2516,37 @@ function route(){
 }
 window.addEventListener('hashchange', route);
 
-migrateLegacy().then(route).catch(function(err){
-  console.error(err);
+migrateLegacy().then(migratePhotoBlobs).then(purgeTrash).then(route).catch(function(err){
+  console.error(err); hideBoot();
   document.body.insertAdjacentHTML('afterbegin', '<p style="padding:16px;color:#BF3128">Não foi possível abrir o armazenamento do aparelho. Se estiver em aba privada, abra numa aba normal.</p>');
 });
 
 if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function(){});
+/* Nova versão: o app abre sempre pela cópia guardada (rápido mesmo com sinal fraco).
+   Quando uma versão nova termina de baixar, aparece um aviso para atualizar. */
 if('serviceWorker' in navigator && location.protocol !== 'file:'){
-  window.addEventListener('load', function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
+  var reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', function(){ if(reloading) return; reloading = true; saveNow().then(function(){ location.reload(); }); });
+  window.addEventListener('load', function(){
+    navigator.serviceWorker.register('sw.js', {updateViaCache:'none'}).then(function(reg){
+      function offer(w){
+        if(!w || !navigator.serviceWorker.controller) return;
+        showUpdate(function(){ w.postMessage('skipWaiting'); });
+      }
+      if(reg.waiting) offer(reg.waiting);
+      reg.addEventListener('updatefound', function(){
+        var w = reg.installing; if(!w) return;
+        w.addEventListener('statechange', function(){ if(w.state === 'installed') offer(w); });
+      });
+      reg.update().catch(function(){});
+      // procura versão nova ao voltar para o app
+      document.addEventListener('visibilitychange', function(){ if(document.visibilityState === 'visible') reg.update().catch(function(){}); });
+    }).catch(function(){});
+  });
+}
+function showUpdate(apply){
+  var el = $('updateBar'); el.hidden = false;
+  el.querySelector('button').onclick = function(){ el.querySelector('button').disabled = true; apply(); };
 }
 
 })();

@@ -48,6 +48,14 @@
     <symbol id="i-sign" viewBox="0 0 24 24"><path d="M4 19.5h16"/><path d="M5 15c2-4 3.5-8 5-8s-1 8 1 8 2.5-4 4-4-.5 3 1 3 2-1 3-2"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M9.5 5.5L16 12l-6.5 6.5"/></symbol>
     <symbol id="i-tpl" viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="2"/><path d="M4.5 9.5h15M9.5 9.5v10"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M6.5 14.5L12 9l5.5 5.5"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="M18.5 9.5h-9a4.5 4.5 0 0 0 0 9h4"/><path d="M15 6l3.5 3.5L15 13"/></symbol>
+    <symbol id="i-rows" viewBox="0 0 24 24"><path d="M4.5 6.5h15M4.5 12h15M4.5 17.5h15"/></symbol>
+    <symbol id="i-circle" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="6.5"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 17c3-1 4-6 7-6s2 5 5 5 3-3 4-4"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M5.5 9.5h9a4.5 4.5 0 0 1 0 9h-4"/><path d="M9 6L5.5 9.5 9 13"/></symbol>
+    <symbol id="i-arrowline" viewBox="0 0 24 24"><path d="M5.5 18.5L18 6M10.5 6H18v7.5"/></symbol>
     <symbol id="i-house" viewBox="0 0 24 24"><path d="M4.5 10.5L12 4.5l7.5 6V19.5h-15z"/><path d="M10 19.5v-5h4v5"/></symbol>
   </defs>
 </svg>
@@ -65,7 +73,7 @@
       <span class="mod-ic"><svg class="ic"><use href="#i-house"/></svg></span>
       <span class="mod-text">
         <span class="mod-name">Vistoria</span>
-        <span class="mod-desc">Checklist por ambiente, fotos, assinaturas e relatório em PDF ou Word.</span>
+        <span class="mod-desc">Checklist por ambiente, fotos com marcação, assinaturas, re-vistoria e relatório em PDF ou Word.</span>
         <span class="mod-meta" id="homeInspMeta"></span>
       </span>
       <svg class="ic mod-go"><use href="#i-arrow"/></svg>
@@ -98,7 +106,12 @@
       <svg class="ic"><use href="#i-plus"/></svg>
       <span>Nova vistoria</span>
     </button>
+    <div class="nudge" id="backupNudge" hidden>
+      <p class="nudge-text"></p>
+      <button type="button" class="btn btn-primary btn-sm" id="btnNudgeBackup"><svg class="ic"><use href="#i-download"/></svg><span>Fazer backup</span></button>
+    </div>
     <ul class="insp-list" id="inspList"></ul>
+    <button type="button" class="trash-link" id="trashLink" hidden><svg class="ic"><use href="#i-trash"/></svg><span>Lixeira</span></button>
     <div class="empty" id="listEmpty" hidden>
       <svg class="ic ic-lg"><use href="#i-house"/></svg>
       <p>Nenhuma vistoria salva neste aparelho.</p>
@@ -157,6 +170,11 @@
       </div>
       <p class="progress-text" id="progressText"></p>
     </div>
+    <div class="wrap filter-bar" id="filterBar" role="group" aria-label="Mostrar itens">
+      <button type="button" data-flt="all" class="is-on" aria-pressed="true">Todos</button>
+      <button type="button" data-flt="pend" aria-pressed="false">Pendentes <span class="fc" id="fcPend">0</span></button>
+      <button type="button" data-flt="bad" aria-pressed="false"><span id="fBadLabel">Reprovados</span> <span class="fc fc-bad" id="fcBad">0</span></button>
+    </div>
     <div class="edit-banner" id="editBanner" hidden>
       <div class="wrap edit-banner-row">
         <span>Editando o checklist</span>
@@ -166,6 +184,7 @@
   </header>
 
   <main class="wrap insp-main">
+    <div class="rev-banner" id="revBanner" hidden><svg class="ic"><use href="#i-redo"/></svg><span></span></div>
     <section class="card" id="metaCard">
       <h2 class="card-title">Dados do imóvel</h2>
       <div class="field">
@@ -173,8 +192,26 @@
         <input type="text" id="metaImovel" placeholder="Apto 42, Bloco B — Residencial Aurora" autocomplete="off">
       </div>
       <div class="field">
+        <label for="metaBloco">Bloco / torre</label>
+        <input type="text" id="metaBloco" placeholder="Ex.: Torre B" autocomplete="off">
+      </div>
+      <div class="field">
         <label for="metaEndereco">Endereço</label>
         <input type="text" id="metaEndereco" placeholder="Rua, número, bairro, cidade" autocomplete="street-address">
+      </div>
+      <div class="field">
+        <label for="metaComprador">Comprador / proprietário</label>
+        <input type="text" id="metaComprador" placeholder="Nome de quem recebe o imóvel" autocomplete="off">
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="metaContrato">Nº do contrato</label>
+          <input type="text" id="metaContrato" placeholder="Opcional" autocomplete="off">
+        </div>
+        <div class="field field-sm">
+          <label for="metaChaves">Chaves entregues</label>
+          <input type="text" id="metaChaves" inputmode="numeric" placeholder="Qtd." autocomplete="off">
+        </div>
       </div>
       <div class="field">
         <label for="metaData">Data da vistoria</label>
@@ -188,6 +225,12 @@
         <label for="metaConstrutora">Representante da construtora</label>
         <input type="text" id="metaConstrutora" placeholder="Nome de quem acompanhou a vistoria" autocomplete="off">
       </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">Medidores</h2>
+      <p class="card-sub">Anote a leitura e fotografe o visor no dia da entrega.</p>
+      <div id="meters"></div>
     </section>
 
     <div id="sections"></div>
@@ -209,10 +252,14 @@
         <button type="button" class="sig-box" data-sig="vistoriador">
           <span class="sig-img"></span>
           <span class="sig-label">Vistoriador</span>
+          <span class="sig-when"></span>
+          <span class="sig-warn" hidden>Alterada depois da assinatura. Assine de novo.</span>
         </button>
         <button type="button" class="sig-box" data-sig="construtora">
           <span class="sig-img"></span>
           <span class="sig-label">Construtora</span>
+          <span class="sig-when"></span>
+          <span class="sig-warn" hidden>Alterada depois da assinatura. Assine de novo.</span>
         </button>
       </div>
     </section>
@@ -234,19 +281,49 @@
 </div>
 
 <!-- Visualizador de foto -->
-<div class="viewer" id="viewer" hidden>
-  <img id="viewerImg" alt="">
+<div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Foto" hidden>
+  <div class="viewer-top">
+    <span class="viewer-cap" id="viewerCap"></span>
+    <span class="viewer-count" id="viewerCount"></span>
+  </div>
+  <div class="viewer-stage" id="viewerStage">
+    <img id="viewerImg" alt="" draggable="false">
+    <button type="button" class="viewer-nav prev" id="viewerPrev" aria-label="Foto anterior"><svg class="ic"><use href="#i-back"/></svg></button>
+    <button type="button" class="viewer-nav next" id="viewerNext" aria-label="Próxima foto"><svg class="ic"><use href="#i-arrow"/></svg></button>
+  </div>
   <div class="viewer-bar">
-    <button type="button" class="btn btn-danger-quiet" id="viewerDelete"><svg class="ic"><use href="#i-trash"/></svg><span>Excluir foto</span></button>
+    <button type="button" class="btn btn-danger-quiet" id="viewerDelete" aria-label="Excluir foto"><svg class="ic"><use href="#i-trash"/></svg></button>
+    <button type="button" class="btn btn-ghost" id="viewerMark"><svg class="ic"><use href="#i-circle"/></svg><span>Marcar</span></button>
     <button type="button" class="btn btn-primary" id="viewerClose"><span>Fechar</span></button>
   </div>
+</div>
+
+<!-- Marcação na foto -->
+<div class="editor" id="editor" role="dialog" aria-modal="true" aria-label="Marcar defeito na foto" hidden>
+  <div class="editor-top">
+    <button type="button" class="btn btn-ghost btn-sm" data-ed="cancel">Cancelar</button>
+    <span class="editor-title">Marque o defeito</span>
+    <button type="button" class="btn btn-primary btn-sm" data-ed="save" id="edSave">Salvar</button>
+  </div>
+  <div class="editor-stage" id="edStage"><canvas id="edCanvas"></canvas></div>
+  <div class="editor-tools" role="group" aria-label="Ferramenta">
+    <button type="button" data-tool="circle"><svg class="ic"><use href="#i-circle"/></svg><span>Círculo</span></button>
+    <button type="button" data-tool="arrow"><svg class="ic"><use href="#i-arrowline"/></svg><span>Seta</span></button>
+    <button type="button" data-tool="free"><svg class="ic"><use href="#i-pen"/></svg><span>Traço</span></button>
+    <button type="button" data-ed="undo" id="edUndo"><svg class="ic"><use href="#i-undo"/></svg><span>Desfazer</span></button>
+  </div>
+</div>
+
+<div class="update-bar" id="updateBar" role="status" hidden>
+  <span>Há uma versão nova do app.</span>
+  <button type="button">Atualizar</button>
 </div>
 
 <div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
 
 <input type="file" id="photoInput" accept="image/*" capture="environment" hidden>
 <input type="file" id="camInput" accept="image/*" capture="environment" hidden>
-<input type="file" id="importInput" accept="application/json,.json" hidden>
+<input type="file" id="importInput" accept="application/zip,.zip,application/json,.json" hidden>
 
 <script src="lib/jspdf.umd.min.js" defer></script>
 <script src="lib/html-docx.js" defer></script>
